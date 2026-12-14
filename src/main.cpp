@@ -3,15 +3,18 @@
 #include <SPI.h>
 #include <mcp_can.h>
 #include "driver/twai.h"
+#include <Preferences.h>
 
 TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite numSpr = TFT_eSprite(&tft);
+Preferences prefs;
 
-// Піни CAN-шини та підсвітки
+// Піни CAN-шини, підсвітки та кнопки скидання на приборці
 #define HS_CAN_TX GPIO_NUM_21
 #define HS_CAN_RX GPIO_NUM_22
 const int MCP_CS_PIN = 5;
 const int BL_PIN = 32;
+const int RESET_BTN_PIN = 26; // Штатна кнопка на приборці (замикання на GND)
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 
@@ -45,83 +48,66 @@ long prevOdo    = -999;
 
 unsigned long lastDraw = 0;
 unsigned long lastTripCalc = 0;
+unsigned long lastTripSave = 0;
+bool tripDirty = false;
 
-// Допоміжна функція конвертації RGB у 16-бітний колір дисплея
+// Таймер утримання кнопки на приборці (1.5 сек)
+unsigned long hwBtnPressStart = 0;
+bool hwBtnResetDone = false;
+
 uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
 
-// --- 3D-ЛОГОТИП OPEL ІЗ ЗОЛОТИСТИМ СЯЙВОМ ТА ХРОМОВАНОЮ БЛИСКАВКОЮ (2 СЕКУНДИ) ---
+// --- ЧІТКИЙ ТА КОНТРАСТНИЙ 3D-ЛОГОТИП OPEL (2 СЕКУНДИ) ---
 void drawOpelSplash() {
   tft.fillScreen(COL_BG);
   int cx = 120;
-  int cy = 160;
+  int cy = 158;
 
-  // 1. М'яке жовто-золотисте сяйво навколо кільця (радіус 52..82 px)
-  for (int r = 82; r >= 52; r--) {
-    float k = (float)(82 - r) / 30.0f; // 0.0 на краю -> 1.0 біля кільця
-    uint8_t red   = (uint8_t)(175.0f * k * k);
-    uint8_t green = (uint8_t)(155.0f * k * k);
-    uint8_t blue  = (uint8_t)(15.0f * k * k);
-    tft.drawCircle(cx, cy, r, rgb565(red, green, blue));
+  for (int r = 58; r >= 54; r--) {
+    uint8_t val = (58 - r) * 28;
+    tft.drawCircle(cx, cy, r, rgb565(val, (uint8_t)(val * 0.75f), 0));
   }
 
-  // Внутрішнє легке світіння всередині кільця (радіус 32..44 px)
-  for (int r = 32; r <= 44; r++) {
-    float k = (float)(r - 32) / 12.0f;
-    uint8_t red   = (uint8_t)(110.0f * k * k);
-    uint8_t green = (uint8_t)(95.0f * k * k);
-    tft.drawCircle(cx, cy, r, rgb565(red, green, 0));
+  tft.drawCircle(cx, cy, 53, rgb565(90, 95, 105));
+  tft.drawCircle(cx, cy, 52, rgb565(200, 205, 215));
+  for (int r = 46; r <= 51; r++) {
+    tft.drawCircle(cx, cy, r, rgb565(245, 248, 255));
   }
+  tft.drawCircle(cx, cy, 45, rgb565(165, 170, 180));
+  tft.drawCircle(cx, cy, 44, rgb565(75, 80, 90));
 
-  // 2. Об'ємне сріблясто-хромоване кільце (радіус 44..54 px)
-  tft.drawCircle(cx, cy, 54, rgb565(70, 75, 80));
-  tft.drawCircle(cx, cy, 53, rgb565(180, 185, 195));
-  for (int r = 46; r <= 52; r++) {
-    tft.drawCircle(cx, cy, r, rgb565(235, 240, 245)); // Світлий метал під написи
-  }
-  tft.drawCircle(cx, cy, 45, rgb565(150, 155, 165));
-  tft.drawCircle(cx, cy, 44, rgb565(55, 60, 65));
-
-  // 3. Чорні літери "O P E L" зверху по дузі кільця (як на фото)
   tft.setTextDatum(MC_DATUM);
   tft.setTextFont(1);
   tft.setTextSize(1);
   tft.setTextColor(COL_BG);
-  tft.drawChar('O', cx - 22, cy - 43);
-  tft.drawChar('P', cx - 8,  cy - 49);
-  tft.drawChar('E', cx + 8,  cy - 49);
-  tft.drawChar('L', cx + 22, cy - 43);
+  tft.drawChar('O', cx - 21, cy - 44);
+  tft.drawChar('P', cx - 7,  cy - 49);
+  tft.drawChar('E', cx + 7,  cy - 49);
+  tft.drawChar('L', cx + 21, cy - 44);
   tft.setTextDatum(TL_DATUM);
 
-  // 4. Об'ємна Z-подібна хромована блискавка Opel (з темною тінню та світлою гранню)
-  uint16_t chromeLight = rgb565(248, 250, 255);
-  uint16_t chromeMid   = rgb565(175, 182, 192);
-  uint16_t chromeDark  = rgb565(75, 82, 92);
+  tft.fillTriangle(cx - 76, cy - 5, cx + 24, cy - 12, cx - 10, cy + 2, COL_BG);
+  tft.fillTriangle(cx + 76, cy + 5, cx - 24, cy + 12, cx + 10, cy - 2, COL_BG);
 
-  // Чорна підкладка під блискавку для чіткого відділення від кільця
-  tft.fillTriangle(cx - 72, cy - 5, cx + 22, cy - 11, cx - 10, cy + 1, COL_BG);
-  tft.fillTriangle(cx + 72, cy + 5, cx - 22, cy + 11, cx + 10, cy - 1, COL_BG);
+  uint16_t cLight = rgb565(255, 255, 255);
+  uint16_t cMid   = rgb565(185, 192, 202);
+  uint16_t cDark  = rgb565(85, 92, 105);
 
-  // Верхній клин блискавки (ліворуч -> центр-право)
-  // Світла верхня грань
-  tft.fillTriangle(cx - 70, cy - 4, cx + 20, cy - 10, cx + 10, cy - 4, chromeLight);
-  // Темна нижня грань (3D-об'єм)
-  tft.fillTriangle(cx - 70, cy - 4, cx + 10, cy - 4, cx - 12, cy + 1, chromeDark);
+  tft.fillTriangle(cx - 72, cy - 4, cx + 20, cy - 10, cx + 10, cy - 4, cLight);
+  tft.fillTriangle(cx - 72, cy - 4, cx + 10, cy - 4, cx - 12, cy + 1, cDark);
 
-  // Центральна перемичка блискавки
-  tft.fillTriangle(cx + 20, cy - 10, cx + 10, cy - 4, cx - 20, cy + 10, chromeMid);
-  tft.fillTriangle(cx + 10, cy - 4, cx - 10, cy + 4, cx - 20, cy + 10, chromeLight);
+  tft.fillTriangle(cx + 20, cy - 10, cx + 10, cy - 4, cx - 20, cy + 10, cMid);
+  tft.fillTriangle(cx + 10, cy - 4, cx - 10, cy + 4, cx - 20, cy + 10, cLight);
 
-  // Нижній клин блискавки (центр-ліво -> праворуч)
-  // Світла верхня грань
-  tft.fillTriangle(cx - 10, cy + 4, cx + 12, cy - 1, cx + 70, cy + 4, chromeLight);
-  // Темна нижня грань
-  tft.fillTriangle(cx - 20, cy + 10, cx - 10, cy + 4, cx + 70, cy + 4, chromeDark);
+  tft.fillTriangle(cx - 10, cy + 4, cx + 12, cy - 1, cx + 72, cy + 4, cLight);
+  tft.fillTriangle(cx - 20, cy + 10, cx - 10, cy + 4, cx + 72, cy + 4, cDark);
 
-  // Тонкий світлий блік по контуру блискавки
-  tft.drawLine(cx - 70, cy - 4, cx + 20, cy - 10, chromeLight);
-  tft.drawLine(cx - 20, cy + 10, cx + 70, cy + 4, chromeDark);
+  tft.drawLine(cx - 72, cy - 4, cx + 20, cy - 10, cLight);
+  tft.drawLine(cx + 20, cy - 10, cx + 10, cy - 4, cLight);
+  tft.drawLine(cx - 20, cy + 10, cx + 72, cy + 4, cMid);
+  tft.drawLine(cx - 72, cy - 4, cx - 12, cy + 1, cMid);
 
   delay(2000);
 }
@@ -193,6 +179,13 @@ void drawGradientLine(int yBase) {
   }
 }
 
+void resetTripCounter() {
+  tripOdo = 0.0f;
+  prevTripX10 = -999;
+  prefs.putFloat("tripOdo", 0.0f);
+  tripDirty = false;
+}
+
 void readHSCAN() {
   twai_message_t msg;
   while (twai_receive(&msg, 0) == ESP_OK) {
@@ -220,6 +213,22 @@ void readLSCAN() {
     } else if (rxId == 0x510) {
       totalOdo = ((long)buf[1] << 16) | ((long)buf[2] << 8) | buf[3];
     }
+  }
+}
+
+// Скидання добового пробігу суто утриманням кнопки на приборці (1.5 сек)
+void checkHardwareResetButton() {
+  if (digitalRead(RESET_BTN_PIN) == LOW) {
+    if (hwBtnPressStart == 0) {
+      hwBtnPressStart = millis();
+      hwBtnResetDone = false;
+    } else if (!hwBtnResetDone && (millis() - hwBtnPressStart >= 1500)) {
+      hwBtnResetDone = true;
+      resetTripCounter();
+    }
+  } else {
+    hwBtnPressStart = 0;
+    hwBtnResetDone = false;
   }
 }
 
@@ -260,7 +269,6 @@ void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t colo
 void updateValues(bool forceRedraw) {
   char buf[16];
 
-  // 1. Лівий верхній кут: Температура ОЖ (12pt)
   if (forceRedraw || coolantTemp != prevCoolant) {
     prevCoolant = coolantTemp;
     uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : activeAmber;
@@ -269,13 +277,11 @@ void updateValues(bool forceRedraw) {
     drawSmoothField(31, 9, 48, 26, buf, tempCol, ML_DATUM, 12);
   }
 
-  // 2. Центр зверху: Зелений індикатор ближнього світла
   if (forceRedraw || (int)lowBeamOn != prevLowBeam) {
     prevLowBeam = (int)lowBeamOn;
     drawLowBeamIcon(105, 12, lowBeamOn);
   }
 
-  // 3. Правий верхній кут: Заряд АКБ (12pt)
   int voltX10 = (int)(batteryVolt * 10.0 + 0.5);
   if (forceRedraw || voltX10 != prevVoltX10) {
     prevVoltX10 = voltX10;
@@ -285,14 +291,12 @@ void updateValues(bool forceRedraw) {
     drawBatteryIcon(208, 14, voltCol);
   }
 
-  // 4. Центр: Велика швидкість (FONT 8)
   if (forceRedraw || vehicleSpeed != prevSpeed) {
     prevSpeed = vehicleSpeed;
     sprintf(buf, "%d", vehicleSpeed);
     drawSmoothField(20, 88, 200, 84, buf, activeAmber, MC_DATUM, 8);
   }
 
-  // 5. Низ (верхній рядок): Добовий пробіг (18pt)
   long tripX10 = (long)(tripOdo * 10.0 + 0.5);
   if (forceRedraw || tripX10 != prevTripX10) {
     prevTripX10 = tripX10;
@@ -300,7 +304,6 @@ void updateValues(bool forceRedraw) {
     drawSmoothField(32, 238, 176, 34, buf, activeAmber, MC_DATUM, 18);
   }
 
-  // 6. Низ (нижній рядок): Загальний одометр (18pt)
   if (forceRedraw || totalOdo != prevOdo) {
     prevOdo = totalOdo;
     sprintf(buf, "%06ld", totalOdo);
@@ -318,50 +321,23 @@ void applyBrightnessMode() {
 void setup() {
   Serial.begin(115200);
 
+  pinMode(RESET_BTN_PIN, INPUT_PULLUP);
+
+  prefs.begin("bc_opel", false);
+  tripOdo = prefs.getFloat("tripOdo", 0.0f);
+
   ledcSetup(0, 5000, 8);
   ledcAttachPin(BL_PIN, 0);
-  ledcWrite(0, 255);
+  ledcWrite(0, 0);
 
   tft.init();
   tft.setRotation(2);
+  tft.fillScreen(COL_BG);
+  delay(50);
 
-  // 3D-логотип Opel із сяйвом (2 секунди при ввімкненні)
+  ledcWrite(0, 255);
   drawOpelSplash();
 
   drawStaticLayout();
   updateValues(true);
 
-  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HS_CAN_TX, HS_CAN_RX, TWAI_MODE_NORMAL);
-  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
-  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
-  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
-    twai_start();
-  }
-
-  if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) {
-    LS_CAN.setMode(MCP_NORMAL);
-    lsCanReady = true;
-  }
-}
-
-void loop() {
-  readHSCAN();
-  readLSCAN();
-
-  if (lightsOn != prevLightsOn) {
-    prevLightsOn = lightsOn;
-    applyBrightnessMode();
-  }
-
-  if (millis() - lastTripCalc >= 1000) {
-    lastTripCalc = millis();
-    if (vehicleSpeed > 0) {
-      tripOdo += (vehicleSpeed / 3600.0);
-    }
-  }
-
-  if (millis() - lastDraw >= 200) {
-    lastDraw = millis();
-    updateValues(false);
-  }
-}
