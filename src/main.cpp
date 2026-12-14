@@ -21,31 +21,31 @@ bool lsCanReady = false;
 // Показники (початкові значення для перевірки на столі)
 int coolantTemp = 93;
 float batteryVolt = 13.8;
-int vehicleSpeed = 0;
+int vehicleSpeed = 128;
 long totalOdo = 426876;
 float tripOdo = 37.2;
 
 unsigned long lastDraw = 0;
 unsigned long lastTripCalc = 0;
 
-// Міні-іконка термометра (лівий верхній кут)
+// Збільшена іконка термометра (лівий верхній кут)
 void drawThermometerIcon(int x, int y, uint16_t col) {
-  tft.drawRoundRect(x + 3, y, 5, 13, 2, col);
-  tft.fillCircle(x + 5, y + 14, 4, col);
-  tft.fillRect(x + 4, y + 5, 3, 9, col);
-  tft.drawFastHLine(x + 9, y + 2, 3, col);
-  tft.drawFastHLine(x + 9, y + 6, 3, col);
-  tft.drawFastHLine(x + 9, y + 10, 3, col);
+  tft.drawRoundRect(x + 4, y, 6, 17, 3, col);
+  tft.fillCircle(x + 7, y + 18, 5, col);
+  tft.fillRect(x + 5, y + 6, 4, 12, col);
+  tft.drawFastHLine(x + 12, y + 3, 4, col);
+  tft.drawFastHLine(x + 12, y + 8, 4, col);
+  tft.drawFastHLine(x + 12, y + 13, 4, col);
 }
 
-// Міні-іконка акумулятора (правий верхній кут)
+// Збільшена іконка акумулятора (правий верхній кут)
 void drawBatteryIcon(int x, int y, uint16_t col) {
-  tft.drawRect(x, y + 3, 20, 12, col);
-  tft.fillRect(x + 3, y, 4, 3, col);
-  tft.fillRect(x + 13, y, 4, 3, col);
-  tft.drawFastHLine(x + 12, y + 8, 5, col);
-  tft.drawFastVLine(x + 14, y + 6, 5, col);
-  tft.drawFastHLine(x + 3, y + 8, 4, col);
+  tft.drawRoundRect(x, y + 4, 24, 15, 2, col);
+  tft.fillRect(x + 4, y, 5, 4, col);
+  tft.fillRect(x + 15, y, 5, 4, col);
+  tft.drawFastHLine(x + 14, y + 11, 6, col);
+  tft.drawFastVLine(x + 17, y + 8, 6, col);
+  tft.drawFastHLine(x + 4, y + 11, 5, col);
 }
 
 // Читання швидкості та температури ОЖ з HS-CAN (500 кбіт/с)
@@ -80,59 +80,63 @@ void readLSCAN() {
 // Малювання статичної розмітки екрана
 void drawStaticLayout() {
   tft.fillScreen(COL_BG);
-  // Верхній та нижній горизонтальні розділювачі як на фото
-  tft.drawFastHLine(16, 44, 208, COL_AMBER);
-  tft.drawFastHLine(16, 244, 208, COL_AMBER);
 
-  // Підпис одиниць швидкості під центральною цифрою
+  // Товсті (4 px) закруглені лінії-розділювачі зверху та знизу
+  tft.fillRoundRect(12, 46, 216, 4, 2, COL_AMBER);
+  tft.fillRoundRect(12, 224, 216, 4, 2, COL_AMBER);
+
+  // Підпис km/h під великою швидкістю
   tft.setTextDatum(MC_DATUM);
   tft.setFreeFont(&FreeSansBold9pt7b);
   tft.setTextColor(COL_AMBER, COL_BG);
-  tft.drawString("km/h", 120, 182);
+  tft.drawString("km/h", 120, 196);
   tft.setTextDatum(TL_DATUM);
 }
 
-// Оновлення числових показників без мерехтіння
+// Оновлення числових показників
 void updateValues() {
-  // 1. Лівий верхній кут: Температура ОЖ
+  // 1. Лівий верхній кут: Велика температура ОЖ (18pt)
   uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : COL_AMBER;
-  drawThermometerIcon(18, 13, tempCol);
-  tft.setFreeFont(&FreeSansBold12pt7b);
+  drawThermometerIcon(12, 12, tempCol);
+  tft.setFreeFont(&FreeSansBold18pt7b);
   tft.setTextColor(tempCol, COL_BG);
-  tft.setTextPadding(55);
-  tft.setCursor(38, 30);
+  tft.setTextPadding(68);
+  tft.setCursor(34, 34);
   tft.printf("%d", coolantTemp);
 
-  // 2. Правий верхній кут: Заряд АКБ
+  // 2. Правий верхній кут: Великий заряд АКБ (18pt)
   uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.2 || batteryVolt > 15.2)) ? COL_RED : COL_AMBER;
   tft.setTextColor(voltCol, COL_BG);
-  tft.setTextPadding(60);
-  tft.setCursor(138, 30);
+  tft.setTextPadding(76);
+  tft.setCursor(118, 34);
   tft.printf("%.1f", batteryVolt);
-  drawBatteryIcon(198, 14, voltCol);
+  drawBatteryIcon(202, 13, voltCol);
 
-  // 3. По центру: Велика швидкість авто
+  // 3. По центру: Максимально велика швидкість (FONT 8 - 75px)
   tft.setTextDatum(MC_DATUM);
-  tft.setFreeFont(&FreeSansBold24pt7b);
+  tft.setTextFont(8);
   tft.setTextColor(COL_AMBER, COL_BG);
-  tft.setTextPadding(180);
+  tft.setTextPadding(210);
   char spdBuf[8];
   sprintf(spdBuf, "%d", vehicleSpeed);
   tft.drawString(spdBuf, 120, 132);
-  tft.setTextDatum(TL_DATUM);
 
-  // 4. Внизу: Показники одометра (добовий ліворуч, загальний праворуч)
-  tft.setFreeFont(&FreeSansBold12pt7b);
+  // 4. Внизу: Одометри один під одним (збільшений шрифт 18pt)
+  tft.setFreeFont(&FreeSansBold18pt7b);
   tft.setTextColor(COL_AMBER, COL_BG);
 
-  tft.setTextPadding(85);
-  tft.setCursor(18, 282);
-  tft.printf("%.1f", tripOdo);
+  // Верхній рядок знизу — добовий пробіг
+  tft.setTextPadding(200);
+  char tripBuf[16];
+  sprintf(tripBuf, "%.1f", tripOdo);
+  tft.drawString(tripBuf, 120, 256);
 
-  tft.setTextPadding(105);
-  tft.setCursor(128, 282);
-  tft.printf("%06ld", totalOdo);
+  // Нижній рядок знизу — загальний одометр
+  char odoBuf[16];
+  sprintf(odoBuf, "%06ld", totalOdo);
+  tft.drawString(odoBuf, 120, 296);
 
+  tft.setTextDatum(TL_DATUM);
   tft.setTextPadding(0);
 }
 
