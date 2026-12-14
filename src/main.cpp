@@ -46,61 +46,75 @@ long prevOdo    = -999;
 unsigned long lastDraw = 0;
 unsigned long lastTripCalc = 0;
 
-// Компактна іконка термометра (під шрифт 12pt)
+// Середня іконка термометра (під проміжний шрифт ~14pt)
 void drawThermometerIcon(int x, int y, uint16_t col) {
-  tft.drawRoundRect(x + 3, y, 5, 13, 2, col);
-  tft.fillCircle(x + 5, y + 14, 4, col);
-  tft.fillRect(x + 4, y + 5, 3, 9, col);
-  tft.drawFastHLine(x + 9, y + 2, 3, col);
-  tft.drawFastHLine(x + 9, y + 6, 3, col);
-  tft.drawFastHLine(x + 9, y + 10, 3, col);
+  tft.drawRoundRect(x + 3, y, 6, 15, 3, col);
+  tft.fillCircle(x + 6, y + 16, 4, col);
+  tft.fillRect(x + 5, y + 5, 2, 11, col);
+  tft.drawFastHLine(x + 11, y + 3, 3, col);
+  tft.drawFastHLine(x + 11, y + 7, 3, col);
+  tft.drawFastHLine(x + 11, y + 11, 3, col);
 }
 
-// Компактна іконка акумулятора (під шрифт 12pt)
+// Середня іконка акумулятора (під проміжний шрифт ~14pt)
 void drawBatteryIcon(int x, int y, uint16_t col) {
-  tft.drawRect(x, y + 3, 20, 12, col);
+  tft.drawRoundRect(x, y + 3, 22, 14, 2, col);
   tft.fillRect(x + 3, y, 4, 3, col);
-  tft.fillRect(x + 13, y, 4, 3, col);
-  tft.drawFastHLine(x + 12, y + 8, 5, col);
-  tft.drawFastVLine(x + 14, y + 6, 5, col);
-  tft.drawFastHLine(x + 3, y + 8, 4, col);
+  tft.fillRect(x + 15, y, 4, 3, col);
+  tft.drawFastHLine(x + 13, y + 10, 5, col);
+  tft.drawFastVLine(x + 15, y + 8, 5, col);
+  tft.drawFastHLine(x + 4, y + 10, 4, col);
 }
 
-// Зелений індикатор ближнього світла фар (по центру зверху)
+// Класична штатна контурна іконка ближнього світла Opel (як на шкалі приладів)
 void drawLowBeamIcon(int x, int y, bool active) {
   if (!active) {
-    tft.fillRect(x, y, 28, 20, COL_BG);
+    tft.fillRect(x, y, 30, 22, COL_BG);
     return;
   }
   uint16_t col = COL_GREEN;
-  // Фара (півколо праворуч)
-  tft.fillCircle(x + 16, y + 9, 7, col);
-  tft.fillRect(x + 16, y + 2, 8, 15, COL_BG);
-  tft.drawFastVLine(x + 16, y + 2, 15, col);
-  // 3 похилі промені ближнього світла ліворуч
+
+  // Контур рефлектора фари (гладка парабола праворуч + вертикальна лінза)
+  tft.drawFastVLine(x + 15, y + 2, 17, col);
+  tft.drawFastVLine(x + 16, y + 2, 17, col);
+
+  // Верхня та нижня дуги корпусу фари
+  tft.drawLine(x + 16, y + 2, x + 22, y + 3, col);
+  tft.drawLine(x + 22, y + 3, x + 25, y + 7, col);
+  tft.drawLine(x + 25, y + 7, x + 25, y + 13, col);
+  tft.drawLine(x + 25, y + 13, x + 22, y + 17, col);
+  tft.drawLine(x + 22, y + 17, x + 16, y + 18, col);
+
+  // Внутрішній контур для товщини лінії
+  tft.drawLine(x + 16, y + 3, x + 21, y + 4, col);
+  tft.drawLine(x + 21, y + 4, x + 24, y + 8, col);
+  tft.drawLine(x + 24, y + 8, x + 24, y + 12, col);
+  tft.drawLine(x + 24, y + 12, x + 21, y + 16, col);
+  tft.drawLine(x + 21, y + 16, x + 16, y + 17, col);
+
+  // 3 чіткі похилі промені ближнього світла ліворуч
   for (int i = 0; i < 3; i++) {
-    int yOff = y + 3 + i * 5;
-    tft.drawLine(x + 2, yOff + 2, x + 11, yOff, col);
-    tft.drawLine(x + 2, yOff + 3, x + 11, yOff + 1, col);
+    int yRight = y + 4 + i * 5;
+    int yLeft  = yRight + 3;
+    tft.drawLine(x + 2, yLeft, x + 12, yRight, col);
+    tft.drawLine(x + 2, yLeft + 1, x + 12, yRight + 1, col);
   }
 }
 
 // Пряма товста червона лінія з плавним згасанням до країв
 void drawGradientLine(int yBase) {
-  int thickness = 5; // Товщина 5 пікселів
+  int thickness = 5;
   int xStart = 10;
   int xEnd = 230;
   int center = 120;
   int halfWidth = (xEnd - xStart) / 2;
 
   for (int x = xStart; x <= xEnd; x++) {
-    float dist = (float)abs(x - center) / (float)halfWidth; // 0.0 в центрі, 1.0 на краях
-    // Яскравість червоного каналу від 31 (максимум в центрі) до 5 (тьмяно-червоний по краях)
+    float dist = (float)abs(x - center) / (float)halfWidth;
     uint8_t red5Bit = (uint8_t)(31.0 * (1.0 - 0.84 * dist * dist));
     uint16_t col = (red5Bit << 11);
 
     for (int t = 0; t < thickness; t++) {
-      // Легке округлення самого крайнього пікселя
       if ((x == xStart || x == xEnd) && (t == 0 || t == thickness - 1)) continue;
       tft.drawPixel(x, yBase + t, col);
     }
@@ -129,7 +143,6 @@ void readLSCAN() {
     if (rxId == 0x175) {
       batteryVolt = buf[1] / 10.0;
     } else if (rxId == 0x230) {
-      // Біт 0x01 або 0x02 — габарити, біт 0x04 — ближнє світло
       lightsOn = ((buf[1] & 0x07) != 0);
       lowBeamOn = ((buf[1] & 0x04) != 0);
     } else if (rxId == 0x510) {
@@ -141,7 +154,6 @@ void readLSCAN() {
 void drawStaticLayout() {
   tft.fillScreen(COL_BG);
 
-  // Товсті прямі градієнтні червоні лінії зверху та знизу
   drawGradientLine(44);
   drawGradientLine(223);
 
@@ -152,7 +164,7 @@ void drawStaticLayout() {
   tft.setTextDatum(TL_DATUM);
 }
 
-// Універсальне оновлення тексту через мікро-спрайт (fontSize: 12 = 12pt, 18 = 18pt, 8 = FONT8)
+// fontSize: 14 = FONT4 (~14pt), 18 = FreeSansBold18pt, 8 = FONT8
 void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t color, uint8_t datum, int fontSize) {
   numSpr.createSprite(w, h);
   numSpr.fillSprite(COL_BG);
@@ -164,7 +176,7 @@ void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t colo
   } else if (fontSize == 18) {
     numSpr.setFreeFont(&FreeSansBold18pt7b);
   } else {
-    numSpr.setFreeFont(&FreeSansBold12pt7b);
+    numSpr.setTextFont(4); // Проміжний розмір ~14pt (26px)
   }
 
   int tx = (datum == MC_DATUM) ? (w / 2) : ((datum == MR_DATUM) ? w : 0);
@@ -177,29 +189,29 @@ void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t colo
 void updateValues(bool forceRedraw) {
   char buf[16];
 
-  // 1. Лівий верхній кут: Температура ОЖ (12pt)
+  // 1. Лівий верхній кут: Температура ОЖ (~14pt)
   if (forceRedraw || coolantTemp != prevCoolant) {
     prevCoolant = coolantTemp;
     uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : activeAmber;
-    drawThermometerIcon(12, 13, tempCol);
+    drawThermometerIcon(10, 12, tempCol);
     sprintf(buf, "%d", coolantTemp);
-    drawSmoothField(31, 9, 48, 26, buf, tempCol, ML_DATUM, 12);
+    drawSmoothField(31, 9, 54, 28, buf, tempCol, ML_DATUM, 14);
   }
 
-  // 2. Центр зверху: Зелений індикатор ближнього світла
+  // 2. Центр зверху: Штатна контурна зелена фара ближнього світла
   if (forceRedraw || (int)lowBeamOn != prevLowBeam) {
     prevLowBeam = (int)lowBeamOn;
-    drawLowBeamIcon(106, 12, lowBeamOn);
+    drawLowBeamIcon(105, 12, lowBeamOn);
   }
 
-  // 3. Правий верхній кут: Заряд АКБ (12pt)
+  // 3. Правий верхній кут: Заряд АКБ (~14pt)
   int voltX10 = (int)(batteryVolt * 10.0 + 0.5);
   if (forceRedraw || voltX10 != prevVoltX10) {
     prevVoltX10 = voltX10;
     uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.2 || batteryVolt > 15.2)) ? COL_RED : activeAmber;
     sprintf(buf, "%.1f", batteryVolt);
-    drawSmoothField(150, 9, 54, 26, buf, voltCol, MR_DATUM, 12);
-    drawBatteryIcon(208, 14, voltCol);
+    drawSmoothField(144, 9, 58, 28, buf, voltCol, MR_DATUM, 14);
+    drawBatteryIcon(206, 13, voltCol);
   }
 
   // 4. Центр: Велика швидкість (FONT 8)
