@@ -626,3 +626,62 @@ void setup() {
   tft.fillScreen(COL_BG);
 
   prefs.begin("bc_opel", false);
+  colorTheme = prefs.getInt("theme", 0);
+  gearboxType = prefs.getInt("gearbox", 0);
+  hotThermostat = prefs.getBool("thermo", false);
+  showOutsideTemp = prefs.getBool("outTemp", false);
+  trip1 = prefs.getFloat("trip1", 0.0);
+  trip2 = prefs.getFloat("trip2", 0.0);
+  serviceKmLeft = prefs.getFloat("srvKm", 8000.0);
+  serviceHoursLeft = prefs.getFloat("srvHr", 250.0);
+  if (prefs.getBytesLength("tpmsCal") == sizeof(wheelCalib)) {
+    prefs.getBytes("tpmsCal", wheelCalib, sizeof(wheelCalib));
+  }
+
+  drawMainScreen(true);
+  lastRenderedScreen = 0;
+
+  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HS_CAN_TX, HS_CAN_RX, TWAI_MODE_NORMAL);
+  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
+  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
+    twai_start();
+  }
+
+  if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) {
+    LS_CAN.setMode(MCP_NORMAL);
+    lsCanReady = true;
+  }
+}
+
+void loop() {
+  readHSCAN();
+  readLSCAN();
+  checkWarnings();
+
+  if (millis() - lastOdoCalc >= 1000) {
+    lastOdoCalc = millis();
+    if (engineRPM > 400) {
+      float hr = 1.0 / 3600.0;
+      float km = vehicleSpeed / 3600.0;
+      trip1 += km;
+      trip2 += km;
+      if (trip1 >= 10000.0) trip1 = 0.0;
+      if (trip2 >= 10000.0) trip2 = 0.0;
+      serviceKmLeft -= km;
+      serviceHoursLeft -= hr;
+    }
+  }
+
+  if (millis() - lastDraw >= 250) {
+    lastDraw = millis();
+    bool full = (currentScreen != lastRenderedScreen);
+    lastRenderedScreen = currentScreen;
+
+    if (currentScreen == 0) drawMainScreen(full);
+    else if (currentScreen == 1) drawServiceScreen(full);
+    else if (currentScreen == 2) drawTPMSScreen(full);
+    else if (currentScreen == 3) drawDiagScreen(full);
+    else if (currentScreen == 4) drawSetupScreen();
+  }
+}
