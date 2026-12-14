@@ -30,8 +30,8 @@ long totalOdo = 426876;
 float tripOdo = 37.2;
 
 // Статус освітлення
-bool lightsOn = false;     // Габарити (для притухання підсвітки)
-bool lowBeamOn = true;     // Ближнє світло (зелений індикатор по центру)
+bool lightsOn = false;
+bool lowBeamOn = true;
 bool prevLightsOn = false;
 int prevLowBeam = -1;
 uint16_t activeAmber = COL_AMBER_DAY;
@@ -46,27 +46,50 @@ long prevOdo    = -999;
 unsigned long lastDraw = 0;
 unsigned long lastTripCalc = 0;
 
-// Середня іконка термометра (під проміжний шрифт ~14pt)
+// --- ВЕКТОРНА ЗАСТАВКА OPEL ПРИ ВВІМКНЕННІ (2 СЕКУНДИ) ---
+void drawOpelSplash() {
+  tft.fillScreen(COL_BG);
+  int cx = 120;
+  int cy = 142;
+  uint16_t col = COL_AMBER_DAY;
+
+  for (int r = 45; r <= 50; r++) {
+    tft.drawCircle(cx, cy, r, col);
+  }
+
+  tft.fillRect(cx - 56, cy - 6, 18, 12, COL_BG);
+  tft.fillRect(cx + 38, cy - 6, 18, 12, COL_BG);
+
+  tft.fillTriangle(cx - 66, cy + 4, cx + 6, cy - 11, cx + 2, cy + 1, col);
+  tft.fillTriangle(cx + 66, cy - 4, cx - 6, cy + 11, cx - 2, cy - 1, col);
+
+  tft.setTextDatum(MC_DATUM);
+  tft.setFreeFont(&FreeSansBold12pt7b);
+  tft.setTextColor(col, COL_BG);
+  tft.drawString("O P E L", cx, cy + 76);
+  tft.setTextDatum(TL_DATUM);
+
+  delay(2000);
+}
+
 void drawThermometerIcon(int x, int y, uint16_t col) {
-  tft.drawRoundRect(x + 3, y, 6, 15, 3, col);
-  tft.fillCircle(x + 6, y + 16, 4, col);
-  tft.fillRect(x + 5, y + 5, 2, 11, col);
-  tft.drawFastHLine(x + 11, y + 3, 3, col);
-  tft.drawFastHLine(x + 11, y + 7, 3, col);
-  tft.drawFastHLine(x + 11, y + 11, 3, col);
+  tft.drawRoundRect(x + 3, y, 5, 13, 2, col);
+  tft.fillCircle(x + 5, y + 14, 4, col);
+  tft.fillRect(x + 4, y + 5, 3, 9, col);
+  tft.drawFastHLine(x + 9, y + 2, 3, col);
+  tft.drawFastHLine(x + 9, y + 6, 3, col);
+  tft.drawFastHLine(x + 9, y + 10, 3, col);
 }
 
-// Середня іконка акумулятора (під проміжний шрифт ~14pt)
 void drawBatteryIcon(int x, int y, uint16_t col) {
-  tft.drawRoundRect(x, y + 3, 22, 14, 2, col);
+  tft.drawRect(x, y + 3, 20, 12, col);
   tft.fillRect(x + 3, y, 4, 3, col);
-  tft.fillRect(x + 15, y, 4, 3, col);
-  tft.drawFastHLine(x + 13, y + 10, 5, col);
-  tft.drawFastVLine(x + 15, y + 8, 5, col);
-  tft.drawFastHLine(x + 4, y + 10, 4, col);
+  tft.fillRect(x + 13, y, 4, 3, col);
+  tft.drawFastHLine(x + 12, y + 8, 5, col);
+  tft.drawFastVLine(x + 14, y + 6, 5, col);
+  tft.drawFastHLine(x + 3, y + 8, 4, col);
 }
 
-// Класична штатна контурна іконка ближнього світла Opel (як на шкалі приладів)
 void drawLowBeamIcon(int x, int y, bool active) {
   if (!active) {
     tft.fillRect(x, y, 30, 22, COL_BG);
@@ -74,25 +97,21 @@ void drawLowBeamIcon(int x, int y, bool active) {
   }
   uint16_t col = COL_GREEN;
 
-  // Контур рефлектора фари (гладка парабола праворуч + вертикальна лінза)
   tft.drawFastVLine(x + 15, y + 2, 17, col);
   tft.drawFastVLine(x + 16, y + 2, 17, col);
 
-  // Верхня та нижня дуги корпусу фари
   tft.drawLine(x + 16, y + 2, x + 22, y + 3, col);
   tft.drawLine(x + 22, y + 3, x + 25, y + 7, col);
   tft.drawLine(x + 25, y + 7, x + 25, y + 13, col);
   tft.drawLine(x + 25, y + 13, x + 22, y + 17, col);
   tft.drawLine(x + 22, y + 17, x + 16, y + 18, col);
 
-  // Внутрішній контур для товщини лінії
   tft.drawLine(x + 16, y + 3, x + 21, y + 4, col);
   tft.drawLine(x + 21, y + 4, x + 24, y + 8, col);
   tft.drawLine(x + 24, y + 8, x + 24, y + 12, col);
   tft.drawLine(x + 24, y + 12, x + 21, y + 16, col);
   tft.drawLine(x + 21, y + 16, x + 16, y + 17, col);
 
-  // 3 чіткі похилі промені ближнього світла ліворуч
   for (int i = 0; i < 3; i++) {
     int yRight = y + 4 + i * 5;
     int yLeft  = yRight + 3;
@@ -101,7 +120,6 @@ void drawLowBeamIcon(int x, int y, bool active) {
   }
 }
 
-// Пряма товста червона лінія з плавним згасанням до країв
 void drawGradientLine(int yBase) {
   int thickness = 5;
   int xStart = 10;
@@ -164,7 +182,6 @@ void drawStaticLayout() {
   tft.setTextDatum(TL_DATUM);
 }
 
-// fontSize: 14 = FONT4 (~14pt), 18 = FreeSansBold18pt, 8 = FONT8
 void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t color, uint8_t datum, int fontSize) {
   numSpr.createSprite(w, h);
   numSpr.fillSprite(COL_BG);
@@ -176,7 +193,7 @@ void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t colo
   } else if (fontSize == 18) {
     numSpr.setFreeFont(&FreeSansBold18pt7b);
   } else {
-    numSpr.setTextFont(4); // Проміжний розмір ~14pt (26px)
+    numSpr.setFreeFont(&FreeSansBold12pt7b); // Надійний робочий шрифт 12pt
   }
 
   int tx = (datum == MC_DATUM) ? (w / 2) : ((datum == MR_DATUM) ? w : 0);
@@ -189,29 +206,29 @@ void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t colo
 void updateValues(bool forceRedraw) {
   char buf[16];
 
-  // 1. Лівий верхній кут: Температура ОЖ (~14pt)
+  // 1. Лівий верхній кут: Температура ОЖ (12pt)
   if (forceRedraw || coolantTemp != prevCoolant) {
     prevCoolant = coolantTemp;
     uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : activeAmber;
-    drawThermometerIcon(10, 12, tempCol);
+    drawThermometerIcon(12, 13, tempCol);
     sprintf(buf, "%d", coolantTemp);
-    drawSmoothField(31, 9, 54, 28, buf, tempCol, ML_DATUM, 14);
+    drawSmoothField(31, 9, 48, 26, buf, tempCol, ML_DATUM, 12);
   }
 
-  // 2. Центр зверху: Штатна контурна зелена фара ближнього світла
+  // 2. Центр зверху: Зелений індикатор ближнього світла
   if (forceRedraw || (int)lowBeamOn != prevLowBeam) {
     prevLowBeam = (int)lowBeamOn;
     drawLowBeamIcon(105, 12, lowBeamOn);
   }
 
-  // 3. Правий верхній кут: Заряд АКБ (~14pt)
+  // 3. Правий верхній кут: Заряд АКБ (12pt)
   int voltX10 = (int)(batteryVolt * 10.0 + 0.5);
   if (forceRedraw || voltX10 != prevVoltX10) {
     prevVoltX10 = voltX10;
     uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.2 || batteryVolt > 15.2)) ? COL_RED : activeAmber;
     sprintf(buf, "%.1f", batteryVolt);
-    drawSmoothField(144, 9, 58, 28, buf, voltCol, MR_DATUM, 14);
-    drawBatteryIcon(206, 13, voltCol);
+    drawSmoothField(150, 9, 54, 26, buf, voltCol, MR_DATUM, 12);
+    drawBatteryIcon(208, 14, voltCol);
   }
 
   // 4. Центр: Велика швидкість (FONT 8)
@@ -253,6 +270,10 @@ void setup() {
 
   tft.init();
   tft.setRotation(2);
+
+  // Заставка Opel 2 секунди при старті
+  drawOpelSplash();
+
   drawStaticLayout();
   updateValues(true);
 
