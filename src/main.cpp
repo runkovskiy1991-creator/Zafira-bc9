@@ -15,14 +15,16 @@ const int MCP_INT_PIN = 27;
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 
-int colorTheme = 0;
-int gearboxType = 0;
-bool hotThermostat = false;
-bool showOutsideTemp = false;
+// --- НАЛАШТУВАННЯ (зберігаються у пам'яті) ---
+int colorTheme = 0;           // 0: Янтарна, 1: Червона, 2: Синя
+int gearboxType = 0;          // 0: MT, 1: AT, 2: AMT
+bool hotThermostat = false;   // false: Cold (112/102), true: Hot (116/106)
+bool showOutsideTemp = false; // false: IAT (впуск), true: Outside (вулиця)
 uint16_t mainColor = 0xFBE0;
 
+// --- ПАРАМЕТРИ АВТО ---
 int coolantTemp = 92;
-int atfTemp = 84;
+int atfTemp = 85;
 int intakeTemp = 26;
 int outsideTemp = 18;
 float batteryVolt = 14.1;
@@ -34,13 +36,21 @@ bool lowBeamOn = true;
 int dashDimmer = 100;
 bool sportMode = false;
 bool winterMode = false;
+bool amtFaultFF = false;
 
+// Гістерезис перегріву (як у статті)
+bool coolantOverheatLatched = false;
+bool atfOverheatLatched = false;
+
+// Одометр, 2 добові пробіги (до 10 000 км) та міжсервісний інтервал
 long totalOdo = 184520;
-float tripA = 0.0;
-float tripB = 0.0;
-float engineHours = 0.0;
+float trip1 = 412.5;
+float trip2 = 1280.4;
+float serviceKmLeft = 4850.0;
+float serviceHoursLeft = 185.0;
 unsigned long lastOdoCalc = 0;
 
+// --- iTPMS ---
 uint16_t wheelSpd[4] = {0, 0, 0, 0};
 float wheelCalib[4] = {1.0, 1.0, 1.0, 1.0};
 bool tireLowAlert[4] = {false, false, false, false};
@@ -48,10 +58,12 @@ bool tpmsCalibrating = false;
 uint32_t tpmsAccum[4] = {0, 0, 0, 0};
 uint32_t tpmsSamples = 0;
 
+// --- САМОДІАГНОСТИКА ---
 String dtcList[8];
 int dtcCount = 0;
 
-int currentScreen = 0;
+// --- СТАН ІНТЕРФЕЙСУ ---
+int currentScreen = 0; // 0: Головний, 1: Service/Trips, 2: iTPMS, 3: Diagnostic, 4: Setup
 int lastRenderedScreen = -1;
 int menuCursor = 0;
 unsigned long lastDraw = 0;
@@ -61,8 +73,8 @@ int lastBtnCode = 0;
 bool btnLongHandled = false;
 
 #define COL_BG        0x0000
-#define COL_AMBER_HI  0xFBE0
-#define COL_AMBER_LO  0xC9E0
+#define COL_AMBER_HI  0xFBE0 // Яскравий янтарний (>90% або без світла)
+#define COL_AMBER_LO  0xC9E0 // Ламповий приглушений янтарний (ближнє + димер <90%)
 #define COL_RED       0xF800
 #define COL_GREEN     0x07E0
 #define COL_BLUE      0x04FF
@@ -84,12 +96,31 @@ void sendChimeLS() {
 }
 
 void checkWarnings() {
-  int maxCoolant = hotThermostat ? 116 : 112;
-  bool overheat = (coolantTemp >= maxCoolant) || (gearboxType == 1 && atfTemp >= 120);
-  bool badVolt  = (batteryVolt > 5.0 && (batteryVolt < 12.8 || batteryVolt > 15.2));
-  bool flatTire = (tireLowAlert[0] || tireLowAlert[1] || tireLowAlert[2] || tireLowAlert[3]);
+  // Гістерезис ОЖ: Cold (112 -> 102), Hot (116 -> 106)
+  int hiCool = hotThermostat ? 116 : 112;
+  int loCool = hotThermostat ? 106 : 102;
+  if (coolantTemp >= hiCool) coolantOverheatLatched = true;
+  else if (coolantTemp <= loCool) coolantOverheatLatched = false;
 
-  if ((overheat || badVolt || flatTire) && (millis() - lastAlertChime > 15000)) {
+  // Гістерезис АКПП: 120 -> 116
+  if (gearboxType == 1) {
+    if (atfTemp >= 120) atfOverheatLatched = true;
+    else if (atfTemp <= 116) atfOverheatLatched = false;
+  } else {
+    atfOverheatLatched = false;
+  }
+
+  // Напруга АКБ: на заведеному (<12.8 або >15.2), на заглушеному (<11.5)
+  bool badVolt = false;
+  if (batteryVolt > 5.0) {
+    if (engineRPM > 400) badVolt = (batteryVolt < 12.8 || batteryVolt > 15.2);
+    else badVolt = (batteryVolt < 11.5);
+  }
+
+  bool flatTire = (tireLowAlert[0] || tireLowAlert[1] || tireLowAlert[2] || tireLowAlert[3]);
+  bool serviceDue = (serviceKmLeft <= 0 || serviceHoursLeft <= 0);
+
+  if ((coolantOverheatLatched || atfOverheatLatched || flatTire || serviceDue) && (millis() - lastAlertChime > 15000)) {
     lastAlertChime = millis();
     sendChimeLS();
   }
@@ -124,9 +155,7 @@ void processTPMS() {
   mean /= 4.0;
 
   for (int i = 0; i < 4; i++) {
-    if ((norm[i] - mean) / mean > 0.0045) {
-      tireLowAlert[i] = true;
-    }
+    if ((norm[i] - mean) / mean > 0.0045) tireLowAlert[i] = true;
   }
 }
 
@@ -169,42 +198,46 @@ void handleSteeringButton(int btn, bool pressed) {
     if (millis() - btnPressTime > 800) {
       btnLongHandled = true;
       lastRenderedScreen = -1;
-      if (currentScreen == 3) {
+      if (currentScreen == 4) {
         if (menuCursor == 0) colorTheme = (colorTheme + 1) % 3;
         else if (menuCursor == 1) gearboxType = (gearboxType + 1) % 3;
         else if (menuCursor == 2) hotThermostat = !hotThermostat;
         else if (menuCursor == 3) showOutsideTemp = !showOutsideTemp;
-        else if (menuCursor == 4) { tripA = 0.0; prefs.putFloat("tripA", 0.0); }
-        else if (menuCursor == 5) { tripB = 0.0; prefs.putFloat("tripB", 0.0); }
+        else if (menuCursor == 4) { trip1 = 0.0; prefs.putFloat("trip1", 0.0); }
+        else if (menuCursor == 5) { trip2 = 0.0; prefs.putFloat("trip2", 0.0); }
         else if (menuCursor == 6) {
-          tpmsCalibrating = true;
-          tpmsSamples = 0;
+          serviceKmLeft = 8000.0; serviceHoursLeft = 250.0;
+          prefs.putFloat("srvKm", serviceKmLeft); prefs.putFloat("srvHr", serviceHoursLeft);
+        }
+        else if (menuCursor == 7) {
+          tpmsCalibrating = true; tpmsSamples = 0;
           for (int i = 0; i < 4; i++) { tpmsAccum[i] = 0; tireLowAlert[i] = false; }
-          currentScreen = 1;
-        } else if (menuCursor == 7) {
+          currentScreen = 2;
+        }
+        else if (menuCursor == 8) {
           prefs.putInt("theme", colorTheme);
           prefs.putInt("gearbox", gearboxType);
           prefs.putBool("thermo", hotThermostat);
           prefs.putBool("outTemp", showOutsideTemp);
           currentScreen = 0;
         }
-      } else if (currentScreen == 2) {
+      } else if (currentScreen == 3) {
         clearOBD_DTC();
       } else {
-        currentScreen = 3;
+        currentScreen = 4;
         menuCursor = 0;
       }
     }
   } else if (!pressed && lastBtnCode != 0) {
     if (!btnLongHandled) {
       lastRenderedScreen = -1;
-      if (currentScreen == 3) {
-        if (lastBtnCode == 1) menuCursor = (menuCursor > 0) ? menuCursor - 1 : 7;
-        if (lastBtnCode == 2) menuCursor = (menuCursor + 1) % 8;
+      if (currentScreen == 4) {
+        if (lastBtnCode == 1) menuCursor = (menuCursor > 0) ? menuCursor - 1 : 8;
+        if (lastBtnCode == 2) menuCursor = (menuCursor + 1) % 9;
       } else {
-        if (lastBtnCode == 1) currentScreen = (currentScreen > 0) ? currentScreen - 1 : 2;
-        if (lastBtnCode == 2) currentScreen = (currentScreen + 1) % 3;
-        if (currentScreen == 2) requestOBD_DTC();
+        if (lastBtnCode == 1) currentScreen = (currentScreen > 0) ? currentScreen - 1 : 3;
+        if (lastBtnCode == 2) currentScreen = (currentScreen + 1) % 4;
+        if (currentScreen == 3) requestOBD_DTC();
       }
     }
     lastBtnCode = 0;
@@ -237,6 +270,7 @@ void readHSCAN() {
         atfTemp = msg.data[2] - 40;
         sportMode = (msg.data[0] & 0x02);
         winterMode = (msg.data[0] & 0x04);
+        amtFaultFF = (msg.data[0] & 0x80);
         break;
       case 0x7E8:
         if (msg.data[1] == 0x43) {
@@ -283,106 +317,218 @@ void readLSCAN() {
     }
   }
 }
+// --- ФІРМОВІ ВЕКТОРНІ ІКОНКИ OPEL (БЕЗ КОЛХОЗНИХ РАМОК) ---
 void drawHeadlightIcon(int x, int y, uint16_t col) {
-  tft.fillCircle(x + 12, y + 8, 6, col);
-  tft.fillRect(x + 12, y + 2, 7, 13, COL_BG);
-  tft.drawFastVLine(x + 12, y + 2, 13, col);
+  tft.fillCircle(x + 13, y + 9, 7, col);
+  tft.fillRect(x + 13, y + 2, 8, 15, COL_BG);
+  tft.drawFastVLine(x + 13, y + 2, 15, col);
   for (int i = 0; i < 3; i++) {
-    tft.drawLine(x + 2, y + 3 + i * 5, x + 8, y + 5 + i * 5, col);
+    tft.drawLine(x + 2, y + 4 + i * 5, x + 9, y + 6 + i * 5, col);
   }
 }
 
+void drawThermometerIcon(int x, int y, uint16_t col) {
+  tft.drawRoundRect(x + 4, y, 6, 16, 3, col);
+  tft.fillCircle(x + 7, y + 17, 5, col);
+  tft.fillRect(x + 6, y + 5, 2, 11, col);
+  for (int i = 0; i < 3; i++) tft.drawFastHLine(x + 11, y + 3 + i * 4, 4, col);
+}
+
+void drawBatteryIcon(int x, int y, uint16_t col) {
+  tft.drawRect(x, y + 3, 22, 13, col);
+  tft.fillRect(x + 3, y, 4, 3, col);
+  tft.fillRect(x + 15, y, 4, 3, col);
+  tft.drawFastHLine(x + 14, y + 9, 5, col);
+  tft.drawFastVLine(x + 16, y + 7, 5, col);
+  tft.drawFastHLine(x + 3, y + 9, 4, col);
+}
+
+void drawFuelPumpIcon(int x, int y, uint16_t col) {
+  tft.fillRoundRect(x + 2, y + 2, 12, 17, 2, col);
+  tft.fillRect(x + 4, y + 4, 8, 5, COL_BG);
+  tft.drawLine(x + 14, y + 5, x + 17, y + 8, col);
+  tft.drawFastVLine(x + 17, y + 8, 9, col);
+  tft.drawFastHLine(x + 14, y + 17, 3, col);
+}
+
+void drawGearIcon(int x, int y, uint16_t col) {
+  tft.drawCircle(x + 9, y + 9, 7, col);
+  tft.drawCircle(x + 9, y + 9, 3, col);
+  for (int i = 0; i < 4; i++) {
+    tft.drawFastVLine(x + 8 + (i % 2), y, 19, col);
+    tft.drawFastHLine(x, y + 8 + (i % 2), 19, col);
+  }
+}
+
+void drawCruiseIcon(int x, int y, uint16_t col) {
+  tft.drawCircle(x + 10, y + 10, 9, col);
+  tft.fillRect(x, y + 14, 21, 7, COL_BG);
+  tft.drawLine(x + 10, y + 10, x + 16, y + 5, col);
+}
+
+// --- ГОЛОВНИЙ ЕКРАН (СТРОГИЙ ШТАТНИЙ СТИЛЬ OPEL GID/CID) ---
 void drawMainScreen(bool fullRedraw) {
   updateThemeColor();
   if (fullRedraw) {
     tft.fillScreen(COL_BG);
-    tft.drawFastHLine(0, 34, 240, mainColor);
-    tft.drawRoundRect(6, 42, 228, 78, 8, mainColor);
-    tft.drawRoundRect(6, 128, 110, 68, 8, mainColor);
-    tft.drawRoundRect(124, 128, 110, 68, 8, mainColor);
-    tft.drawRoundRect(6, 204, 228, 42, 8, mainColor);
-    tft.drawFastHLine(0, 254, 240, mainColor);
-
-    tft.setFreeFont(&FreeSansBold9pt7b);
-    tft.setTextColor(mainColor, COL_BG);
-    tft.setCursor(16, 62);
-    tft.print("COOLANT");
-    tft.setCursor(16, 108);
-    tft.print("TEMP");
-    tft.setCursor(14, 146);
-    tft.print("BATT V");
-    tft.setCursor(132, 146);
-    tft.print(gearboxType == 1 ? "ATF TEMP" : "FUEL");
+    // Тонкі заводські розділювальні лінії (як у штатному БК)
+    tft.drawFastHLine(8, 34, 224, mainColor);
+    tft.drawFastHLine(8, 122, 224, mainColor);
+    tft.drawFastVLine(120, 128, 74, mainColor);
+    tft.drawFastHLine(8, 208, 224, mainColor);
+    tft.drawFastHLine(8, 252, 224, mainColor);
   }
 
-  if (lowBeamOn) drawHeadlightIcon(8, 9, COL_GREEN);
-  else tft.fillRect(6, 6, 24, 22, COL_BG);
+  // 1. ВЕРХНІЙ РЯДОК: [Ближнє світло]   [Селектор КПП]   [IAT / Впуск]
+  if (lowBeamOn) drawHeadlightIcon(10, 8, COL_GREEN);
+  else tft.fillRect(8, 6, 26, 22, COL_BG);
 
-  tft.setTextPadding(60);
-  tft.setFreeFont(&FreeSansBold9pt7b);
-  tft.setTextColor(mainColor, COL_BG);
-  tft.setCursor(98, 23);
-  if (gearboxType == 0) tft.print("MT");
-  else if (gearboxType == 1) tft.print(sportMode ? "AT:S" : (winterMode ? "AT:W" : "AT"));
-  else tft.print("AMT");
-
-  tft.setCursor(168, 23);
-  tft.printf("%d C", showOutsideTemp ? outsideTemp : intakeTemp);
-
-  int maxCoolant = hotThermostat ? 116 : 112;
-  uint16_t tempCol = (coolantTemp >= maxCoolant) ? COL_RED : mainColor;
-  tft.setTextColor(tempCol, COL_BG);
-  tft.setTextPadding(110);
-  tft.setFreeFont(&FreeSansBold24pt7b);
-  tft.setCursor(115, 98);
-  tft.printf("%d C", coolantTemp);
-
-  uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.8 || batteryVolt > 15.2)) ? COL_RED : mainColor;
-  tft.setTextColor(voltCol, COL_BG);
-  tft.setTextPadding(90);
-  tft.setFreeFont(&FreeSansBold18pt7b);
-  tft.setCursor(14, 184);
-  tft.printf("%.1f", batteryVolt);
-
-  tft.setTextColor(mainColor, COL_BG);
-  tft.setCursor(132, 184);
-  if (gearboxType == 1) tft.printf("%d C", atfTemp);
-  else tft.printf("%d L", fuelLiters);
-
-  tft.setTextPadding(210);
-  tft.setFreeFont(&FreeSansBold9pt7b);
-  tft.setCursor(16, 230);
-  if (cruiseSpeed > 0) tft.printf("CRUISE: %d km/h", cruiseSpeed);
-  else tft.printf("ENG HOURS: %.1f h", engineHours);
-
-  tft.setTextPadding(105);
-  tft.setCursor(10, 274);
-  tft.printf("A: %.1f", tripA);
-  tft.setCursor(125, 274);
-  tft.printf("B: %.1f", tripB);
-
-  tft.setTextPadding(220);
   tft.setFreeFont(&FreeSansBold12pt7b);
-  tft.setCursor(10, 308);
+  tft.setTextColor(mainColor, COL_BG);
+  tft.setTextPadding(84);
+  tft.setCursor(82, 25);
+  if (gearboxType == 0) tft.print("MT");
+  else if (gearboxType == 1) {
+    if (sportMode) tft.print("AT S");
+    else if (winterMode) tft.print("AT W");
+    else tft.print("AT");
+  } else {
+    if (amtFaultFF) { tft.setTextColor(COL_RED, COL_BG); tft.print("FF"); }
+    else tft.print("AMT");
+  }
+
+  tft.setFreeFont(&FreeSansBold9pt7b);
+  tft.setTextColor(mainColor, COL_BG);
+  tft.setTextPadding(65);
+  tft.setCursor(166, 24);
+  tft.printf("%s %dC", showOutsideTemp ? "OUT" : "IAT", showOutsideTemp ? outsideTemp : intakeTemp);
+
+  // 2. ЦЕНТРАЛЬНИЙ ВЕЛИКИЙ БЛОК: ТЕМПЕРАТУРА ДВИГУНА (ОЖ)
+  uint16_t coolCol = coolantOverheatLatched ? COL_RED : mainColor;
+  drawThermometerIcon(16, 66, coolCol);
+  tft.setTextColor(coolCol, COL_BG);
+  tft.setFreeFont(&FreeSansBold9pt7b);
+  tft.setCursor(40, 62);
+  tft.print("ENGINE");
+  tft.setCursor(40, 86);
+  tft.print("TEMP");
+
+  tft.setTextPadding(118);
+  tft.setFreeFont(&FreeSansBold24pt7b);
+  tft.setCursor(108, 94);
+  tft.printf("%d", coolantTemp);
+  tft.setFreeFont(&FreeSansBold12pt7b);
+  tft.print(" C");
+
+  // 3. СЕРЕДНІЙ БЛОК (ЛІВОРУЧ): НАПРУГА АКБ З КОЛЬОРОВИМ АЛАРМОМ
+  bool badVolt = false;
+  if (batteryVolt > 5.0) {
+    if (engineRPM > 400) badVolt = (batteryVolt < 12.8 || batteryVolt > 15.2);
+    else badVolt = (batteryVolt < 11.5);
+  }
+  uint16_t voltCol = badVolt ? COL_RED : mainColor;
+  drawBatteryIcon(12, 134, voltCol);
+  tft.setTextColor(voltCol, COL_BG);
+  tft.setFreeFont(&FreeSansBold9pt7b);
+  tft.setCursor(40, 148);
+  tft.print("BATT");
+
+  tft.setTextPadding(98);
+  tft.setFreeFont(&FreeSansBold18pt7b);
+  tft.setCursor(14, 190);
+  tft.printf("%.1fV", batteryVolt);
+
+  // 4. СЕРЕДНІЙ БЛОК (ПРАВОРУЧ): ЗАЛИШОК ПАЛИВА (MT/AMT) АБО ТЕМПЕРАТУРА АКПП (AT)
+  if (gearboxType == 1) {
+    uint16_t atfCol = atfOverheatLatched ? COL_RED : mainColor;
+    drawGearIcon(130, 132, atfCol);
+    tft.setTextColor(atfCol, COL_BG);
+    tft.setFreeFont(&FreeSansBold9pt7b);
+    tft.setCursor(156, 148);
+    tft.print("ATF");
+    tft.setTextPadding(98);
+    tft.setFreeFont(&FreeSansBold18pt7b);
+    tft.setCursor(132, 190);
+    tft.printf("%d C", atfTemp);
+  } else {
+    drawFuelPumpIcon(130, 132, mainColor);
+    tft.setTextColor(mainColor, COL_BG);
+    tft.setFreeFont(&FreeSansBold9pt7b);
+    tft.setCursor(156, 148);
+    tft.print("FUEL");
+    tft.setTextPadding(98);
+    tft.setFreeFont(&FreeSansBold18pt7b);
+    tft.setCursor(132, 190);
+    tft.printf("%d L", fuelLiters);
+  }
+
+  // 5. РЯДОК КРУЇЗ-КОНТРОЛЮ (ЗАДАНА ШВИДКІСТЬ)
+  drawCruiseIcon(14, 220, mainColor);
+  tft.setTextColor(mainColor, COL_BG);
+  tft.setTextPadding(185);
+  tft.setFreeFont(&FreeSansBold12pt7b);
+  tft.setCursor(44, 238);
+  if (cruiseSpeed > 0) tft.printf("CRUISE  %d km/h", cruiseSpeed);
+  else tft.print("CRUISE  ---");
+
+  // 6. НИЖНІЙ БЛОК ОДОМЕТРА ТА ДОБОВОГО ПРОБІГУ (ДО 10 000 КМ)
+  tft.setTextPadding(220);
+  tft.setFreeFont(&FreeSansBold9pt7b);
+  tft.setCursor(12, 274);
+  tft.printf("TRIP 1: %.1f km", trip1);
+
+  tft.setFreeFont(&FreeSansBold12pt7b);
+  tft.setCursor(12, 306);
   tft.printf("ODO %06ld km", totalOdo);
   tft.setTextPadding(0);
 }
 
+// --- ЕКРАН 1: СЕРВІСНИЙ ІНТЕРВАЛ ТА 2 ДОБОВИХ ПРОБІГИ ---
+void drawServiceScreen(bool fullRedraw) {
+  updateThemeColor();
+  if (fullRedraw) {
+    tft.fillScreen(COL_BG);
+    tft.setTextColor(mainColor, COL_BG);
+    tft.setFreeFont(&FreeSansBold9pt7b);
+    tft.setCursor(38, 24);
+    tft.print("SERVICE & TRIPS");
+    tft.drawFastHLine(8, 34, 224, mainColor);
+    tft.drawFastHLine(8, 165, 224, mainColor);
+  }
+
+  tft.setTextPadding(215);
+  tft.setTextColor(mainColor, COL_BG);
+  tft.setFreeFont(&FreeSansBold12pt7b);
+  tft.setCursor(14, 72);
+  tft.printf("TRIP 1: %.1f km", trip1);
+  tft.setCursor(14, 112);
+  tft.printf("TRIP 2: %.1f km", trip2);
+
+  uint16_t srvCol = (serviceKmLeft <= 0 || serviceHoursLeft <= 0) ? COL_RED : mainColor;
+  tft.setTextColor(srvCol, COL_BG);
+  tft.setFreeFont(&FreeSansBold9pt7b);
+  tft.setCursor(14, 195);
+  tft.print("SERVICE INTERVAL LEFT:");
+  tft.setFreeFont(&FreeSansBold12pt7b);
+  tft.setCursor(14, 232);
+  tft.printf("%.0f km / %.0f h", serviceKmLeft, serviceHoursLeft);
+  tft.setTextPadding(0);
+}
+
+// --- ЕКРАН 2: iTPMS (КОНТРОЛЬ ТИСКУ В ШИНАХ) ---
 void drawTPMSScreen(bool fullRedraw) {
   updateThemeColor();
   if (fullRedraw) {
     tft.fillScreen(COL_BG);
     tft.setTextColor(mainColor, COL_BG);
     tft.setFreeFont(&FreeSansBold9pt7b);
-    tft.setCursor(45, 22);
+    tft.setCursor(45, 24);
     tft.print("iTPMS MONITOR");
-    tft.drawFastHLine(0, 32, 240, mainColor);
+    tft.drawFastHLine(8, 34, 224, mainColor);
 
     tft.drawRoundRect(82, 65, 76, 175, 18, mainColor);
     tft.drawRoundRect(92, 95, 56, 35, 6, mainColor);
     tft.drawRoundRect(92, 185, 56, 28, 6, mainColor);
-    tft.setCursor(18, 300);
-    tft.print("Hold wheel -> Setup");
   }
 
   int wx[4] = {48, 166, 48, 166};
@@ -398,25 +544,26 @@ void drawTPMSScreen(bool fullRedraw) {
     tft.print(wName[i]);
   }
 
-  tft.setTextPadding(200);
+  tft.setTextPadding(210);
   tft.setTextColor(mainColor, COL_BG);
-  tft.setCursor(18, 275);
-  if (tpmsCalibrating) tft.printf("Calibrating: %d%%", (tpmsSamples * 100) / 200);
-  else tft.print("Status: Active (ABS)");
+  tft.setCursor(18, 285);
+  if (tpmsCalibrating) tft.printf("Calibrating: %lu%%", (tpmsSamples * 100) / 200);
+  else tft.print("Pressures OK (ABS)");
   tft.setTextPadding(0);
 }
 
+// --- ЕКРАН 3: DIAGNOSTIC MODE (ПОМИЛКИ ДВС) ---
 void drawDiagScreen(bool fullRedraw) {
   updateThemeColor();
   if (fullRedraw) {
     tft.fillScreen(COL_BG);
     tft.setTextColor(mainColor, COL_BG);
     tft.setFreeFont(&FreeSansBold9pt7b);
-    tft.setCursor(32, 22);
-    tft.print("ECU DIAGNOSTICS");
-    tft.drawFastHLine(0, 32, 240, mainColor);
+    tft.setCursor(32, 24);
+    tft.print("DIAGNOSTIC MODE");
+    tft.drawFastHLine(8, 34, 224, mainColor);
     tft.setCursor(15, 298);
-    tft.print("Hold UP/DN: Clear DTC");
+    tft.print("Hold wheel: Clear DTC");
   }
 
   if (dtcCount == 0) {
@@ -434,37 +581,39 @@ void drawDiagScreen(bool fullRedraw) {
   }
 }
 
+// --- ЕКРАН 4: SETUP MENU ---
 void drawSetupScreen() {
   updateThemeColor();
   tft.fillScreen(COL_BG);
   tft.setTextColor(mainColor, COL_BG);
   tft.setFreeFont(&FreeSansBold9pt7b);
-  tft.setCursor(55, 22);
+  tft.setCursor(62, 24);
   tft.print("SETUP MENU");
-  tft.drawFastHLine(0, 32, 240, mainColor);
+  tft.drawFastHLine(8, 34, 224, mainColor);
 
   const char* themes[3] = {"AMBER", "RED", "BLUE"};
   const char* boxes[3]  = {"MT", "AT", "AMT"};
 
-  char items[8][24];
+  char items[9][24];
   sprintf(items[0], "Theme: %s", themes[colorTheme]);
   sprintf(items[1], "Gearbox: %s", boxes[gearboxType]);
   sprintf(items[2], "Thermo: %s", hotThermostat ? "HOT 116" : "COLD 112");
   sprintf(items[3], "Temp2: %s", showOutsideTemp ? "OUTSIDE" : "INTAKE");
-  sprintf(items[4], "Reset TRIP A");
-  sprintf(items[5], "Reset TRIP B");
-  sprintf(items[6], "Calibrate iTPMS");
-  sprintf(items[7], "SAVE & EXIT");
+  sprintf(items[4], "Reset TRIP 1");
+  sprintf(items[5], "Reset TRIP 2");
+  sprintf(items[6], "Reset Service");
+  sprintf(items[7], "Calibrate iTPMS");
+  sprintf(items[8], "SAVE & EXIT");
 
-  for (int i = 0; i < 8; i++) {
-    int y = 58 + i * 30;
+  for (int i = 0; i < 9; i++) {
+    int y = 56 + i * 28;
     if (i == menuCursor) {
-      tft.fillRoundRect(6, y - 18, 228, 25, 4, mainColor);
+      tft.fillRoundRect(8, y - 17, 224, 23, 4, mainColor);
       tft.setTextColor(COL_BG, mainColor);
     } else {
       tft.setTextColor(mainColor, COL_BG);
     }
-    tft.setCursor(14, y);
+    tft.setCursor(16, y);
     tft.print(items[i]);
   }
 }
@@ -477,56 +626,3 @@ void setup() {
   tft.fillScreen(COL_BG);
 
   prefs.begin("bc_opel", false);
-  colorTheme = prefs.getInt("theme", 0);
-  gearboxType = prefs.getInt("gearbox", 0);
-  hotThermostat = prefs.getBool("thermo", false);
-  showOutsideTemp = prefs.getBool("outTemp", false);
-  tripA = prefs.getFloat("tripA", 0.0);
-  tripB = prefs.getFloat("tripB", 0.0);
-  engineHours = prefs.getFloat("hours", 0.0);
-  if (prefs.getBytesLength("tpmsCal") == sizeof(wheelCalib)) {
-    prefs.getBytes("tpmsCal", wheelCalib, sizeof(wheelCalib));
-  }
-
-  drawMainScreen(true);
-  lastRenderedScreen = 0;
-
-  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HS_CAN_TX, HS_CAN_RX, TWAI_MODE_NORMAL);
-  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
-  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
-  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
-    twai_start();
-  }
-
-  if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) {
-    LS_CAN.setMode(MCP_NORMAL);
-    lsCanReady = true;
-  }
-}
-
-void loop() {
-  readHSCAN();
-  readLSCAN();
-  checkWarnings();
-
-  if (millis() - lastOdoCalc >= 1000) {
-    lastOdoCalc = millis();
-    if (engineRPM > 400) {
-      engineHours += (1.0 / 3600.0);
-      float distKm = vehicleSpeed / 3600.0;
-      tripA += distKm;
-      tripB += distKm;
-    }
-  }
-
-  if (millis() - lastDraw >= 250) {
-    lastDraw = millis();
-    bool full = (currentScreen != lastRenderedScreen);
-    lastRenderedScreen = currentScreen;
-
-    if (currentScreen == 0) drawMainScreen(full);
-    else if (currentScreen == 1) drawTPMSScreen(full);
-    else if (currentScreen == 2) drawDiagScreen(full);
-    else if (currentScreen == 3) drawSetupScreen();
-  }
-}
