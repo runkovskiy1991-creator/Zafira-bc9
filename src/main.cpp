@@ -16,7 +16,6 @@
 #define OPEL_HEADLIGHT 0x07E0
 
 TFT_eSPI tft = TFT_eSPI();
-TFT_eSprite spr = TFT_eSprite(&tft);
 MCP_CAN CAN_LS(LS_CAN_CS);
 
 int coolantTemp = 93;
@@ -112,181 +111,180 @@ char getGearMT() {
 }
 
 void drawThermometer(int x, int y, uint16_t color) {
-  spr.drawRoundRect(x + 3, y, 5, 13, 2, color);
-  spr.fillCircle(x + 5, y + 14, 4, color);
-  spr.fillRect(x + 4, y + 5, 3, 8, color);
-  spr.drawFastHLine(x + 9, y + 3, 3, color);
-  spr.drawFastHLine(x + 9, y + 7, 3, color);
+  tft.drawRoundRect(x + 3, y, 5, 13, 2, color);
+  tft.fillCircle(x + 5, y + 14, 4, color);
+  tft.fillRect(x + 4, y + 5, 3, 8, color);
+  tft.drawFastHLine(x + 9, y + 3, 3, color);
+  tft.drawFastHLine(x + 9, y + 7, 3, color);
 }
 
 void drawBatteryIcon(int x, int y, uint16_t color) {
-  spr.drawRect(x, y + 3, 18, 11, color);
-  spr.fillRect(x + 3, y, 3, 3, color);
-  spr.fillRect(x + 12, y, 3, 3, color);
-  spr.drawFastHLine(x + 3, y + 8, 4, color);
-  spr.drawFastHLine(x + 11, y + 8, 4, color);
-  spr.drawFastVLine(x + 13, y + 6, 5, color);
+  tft.drawRect(x, y + 3, 18, 11, color);
+  tft.fillRect(x + 3, y, 3, 3, color);
+  tft.fillRect(x + 12, y, 3, 3, color);
+  tft.drawFastHLine(x + 3, y + 8, 4, color);
+  tft.drawFastHLine(x + 11, y + 8, 4, color);
+  tft.drawFastVLine(x + 13, y + 6, 5, color);
 }
 
 void drawFuelIcon(int x, int y, uint16_t color) {
-  spr.fillRoundRect(x, y, 10, 14, 1, color);
-  spr.fillRect(x + 2, y + 2, 6, 4, OPEL_BG);
-  spr.drawLine(x + 10, y + 3, x + 13, y + 6, color);
-  spr.drawFastVLine(x + 13, y + 6, 6, color);
-  spr.drawFastHLine(x + 10, y + 12, 3, color);
+  tft.fillRoundRect(x, y, 10, 14, 1, color);
+  tft.fillRect(x + 2, y + 2, 6, 4, OPEL_BG);
+  tft.drawLine(x + 10, y + 3, x + 13, y + 6, color);
+  tft.drawFastVLine(x + 13, y + 6, 6, color);
+  tft.drawFastHLine(x + 10, y + 12, 3, color);
 }
 
 void drawCarGraphic(int cx, int cy) {
   uint16_t c = OPEL_AMBER;
+  // Очищаємо тільки зону дверей при їх закритті
+  tft.fillRect(cx - 56, cy - 32, 29, 65, OPEL_BG);
+  tft.fillRect(cx + 27, cy - 32, 29, 65, OPEL_BG);
 
-  spr.drawLine(cx - 26, cy - 58, cx - 18, cy - 72, c);
-  spr.drawLine(cx + 26, cy - 58, cx + 18, cy - 72, c);
-  spr.drawLine(cx - 18, cy - 72, cx + 18, cy - 72, c);
+  tft.drawLine(cx - 26, cy - 58, cx - 18, cy - 72, c);
+  tft.drawLine(cx + 26, cy - 58, cx + 18, cy - 72, c);
+  tft.drawLine(cx - 18, cy - 72, cx + 18, cy - 72, c);
 
-  spr.drawLine(cx - 24, cy - 35, cx - 18, cy - 48, c);
-  spr.drawLine(cx + 24, cy - 35, cx + 18, cy - 48, c);
-  spr.drawLine(cx - 18, cy - 48, cx + 18, cy - 48, c);
-  spr.drawLine(cx - 24, cy - 35, cx + 24, cy - 35, c);
+  tft.drawLine(cx - 24, cy - 35, cx - 18, cy - 48, c);
+  tft.drawLine(cx + 24, cy - 35, cx + 18, cy - 48, c);
+  tft.drawLine(cx - 18, cy - 48, cx + 18, cy - 48, c);
+  tft.drawLine(cx - 24, cy - 35, cx + 24, cy - 35, c);
 
-  spr.drawFastVLine(cx - 26, cy - 58, 118, c);
-  spr.drawFastVLine(cx + 26, cy - 58, 118, c);
+  tft.drawFastVLine(cx - 26, cy - 58, 118, c);
+  tft.drawFastVLine(cx + 26, cy - 58, 118, c);
 
-  spr.drawLine(cx - 22, cy + 42, cx + 22, cy + 42, c);
-  spr.drawLine(cx - 22, cy + 42, cx - 18, cy + 56, c);
-  spr.drawLine(cx + 22, cy + 42, cx + 18, cy + 56, c);
-  spr.drawLine(cx - 18, cy + 56, cx + 18, cy + 56, c);
-  spr.drawLine(cx - 26, cy + 60, cx - 18, cy + 66, c);
-  spr.drawLine(cx + 26, cy + 60, cx + 18, cy + 66, c);
-  spr.drawLine(cx - 18, cy + 66, cx + 18, cy + 66, c);
+  tft.drawLine(cx - 22, cy + 42, cx + 22, cy + 42, c);
+  tft.drawLine(cx - 22, cy + 42, cx - 18, cy + 56, c);
+  tft.drawLine(cx + 22, cy + 42, cx + 18, cy + 56, c);
+  tft.drawLine(cx - 18, cy + 56, cx + 18, cy + 56, c);
+  tft.drawLine(cx - 26, cy + 60, cx - 18, cy + 66, c);
+  tft.drawLine(cx + 26, cy + 60, cx + 18, cy + 66, c);
+  tft.drawLine(cx - 18, cy + 66, cx + 18, cy + 66, c);
 
-  spr.fillTriangle(cx - 26, cy - 36, cx - 34, cy - 32, cx - 26, cy - 30, c);
-  spr.fillTriangle(cx + 26, cy - 36, cx + 34, cy - 32, cx + 26, cy - 30, c);
+  tft.fillTriangle(cx - 26, cy - 36, cx - 34, cy - 32, cx - 26, cy - 30, c);
+  tft.fillTriangle(cx + 26, cy - 36, cx + 34, cy - 32, cx + 26, cy - 30, c);
 
   if (doorFL) {
-    spr.fillRect(cx - 28, cy - 30, 4, 34, OPEL_BG);
-    spr.drawLine(cx - 26, cy - 30, cx - 54, cy - 10, c);
-    spr.drawLine(cx - 54, cy - 10, cx - 50, cy - 6, c);
-    spr.drawLine(cx - 50, cy - 6, cx - 26, cy - 24, c);
+    tft.fillRect(cx - 28, cy - 30, 4, 34, OPEL_BG);
+    tft.drawLine(cx - 26, cy - 30, cx - 54, cy - 10, c);
+    tft.drawLine(cx - 54, cy - 10, cx - 50, cy - 6, c);
+    tft.drawLine(cx - 50, cy - 6, cx - 26, cy - 24, c);
   }
-
   if (doorFR) {
-    spr.fillRect(cx + 25, cy - 30, 4, 34, OPEL_BG);
-    spr.drawLine(cx + 26, cy - 30, cx + 54, cy - 10, c);
-    spr.drawLine(cx + 54, cy - 10, cx + 50, cy - 6, c);
-    spr.drawLine(cx + 50, cy - 6, cx + 26, cy - 24, c);
+    tft.fillRect(cx + 25, cy - 30, 4, 34, OPEL_BG);
+    tft.drawLine(cx + 26, cy - 30, cx + 54, cy - 10, c);
+    tft.drawLine(cx + 54, cy - 10, cx + 50, cy - 6, c);
+    tft.drawLine(cx + 50, cy - 6, cx + 26, cy - 24, c);
   }
-
   if (doorRL) {
-    spr.fillRect(cx - 28, cy + 6, 4, 32, OPEL_BG);
-    spr.drawLine(cx - 26, cy + 6, cx - 52, cy + 24, c);
-    spr.drawLine(cx - 52, cy + 24, cx - 48, cy + 28, c);
-    spr.drawLine(cx - 48, cy + 28, cx - 26, cy + 12, c);
+    tft.fillRect(cx - 28, cy + 6, 4, 32, OPEL_BG);
+    tft.drawLine(cx - 26, cy + 6, cx - 52, cy + 24, c);
+    tft.drawLine(cx - 52, cy + 24, cx - 48, cy + 28, c);
+    tft.drawLine(cx - 48, cy + 28, cx - 26, cy + 12, c);
   }
-
   if (doorRR) {
-    spr.fillRect(cx + 25, cy + 6, 4, 32, OPEL_BG);
-    spr.drawLine(cx + 26, cy + 6, cx + 52, cy + 24, c);
-    spr.drawLine(cx + 52, cy + 24, cx + 48, cy + 28, c);
-    spr.drawLine(cx + 48, cy + 28, cx + 26, cy + 12, c);
+    tft.fillRect(cx + 25, cy + 6, 4, 32, OPEL_BG);
+    tft.drawLine(cx + 26, cy + 6, cx + 52, cy + 24, c);
+    tft.drawLine(cx + 52, cy + 24, cx + 48, cy + 28, c);
+    tft.drawLine(cx + 48, cy + 28, cx + 26, cy + 12, c);
   }
 
   if (lightsOn) {
-    spr.drawLine(cx - 16, cy - 75, cx - 24, cy - 88, OPEL_HEADLIGHT);
-    spr.drawLine(cx - 12, cy - 75, cx - 12, cy - 88, OPEL_HEADLIGHT);
-    spr.drawLine(cx + 16, cy - 75, cx + 24, cy - 88, OPEL_HEADLIGHT);
-    spr.drawLine(cx + 12, cy - 75, cx + 12, cy - 88, OPEL_HEADLIGHT);
+    tft.drawLine(cx - 16, cy - 75, cx - 24, cy - 88, OPEL_HEADLIGHT);
+    tft.drawLine(cx - 12, cy - 75, cx - 12, cy - 88, OPEL_HEADLIGHT);
+    tft.drawLine(cx + 16, cy - 75, cx + 24, cy - 88, OPEL_HEADLIGHT);
+    tft.drawLine(cx + 12, cy - 75, cx + 12, cy - 88, OPEL_HEADLIGHT);
 
-    spr.fillCircle(cx - 3, cy + 80, 5, OPEL_HEADLIGHT);
-    spr.fillRect(cx - 3, cy + 75, 6, 11, OPEL_BG);
-    spr.drawFastHLine(cx, cy + 77, 7, OPEL_HEADLIGHT);
-    spr.drawFastHLine(cx, cy + 80, 7, OPEL_HEADLIGHT);
-    spr.drawFastHLine(cx, cy + 83, 7, OPEL_HEADLIGHT);
+    tft.fillCircle(cx - 3, cy + 80, 5, OPEL_HEADLIGHT);
+    tft.fillRect(cx - 3, cy + 75, 6, 11, OPEL_BG);
+    tft.drawFastHLine(cx, cy + 77, 7, OPEL_HEADLIGHT);
+    tft.drawFastHLine(cx, cy + 80, 7, OPEL_HEADLIGHT);
+    tft.drawFastHLine(cx, cy + 83, 7, OPEL_HEADLIGHT);
+  } else {
+    tft.fillRect(cx - 25, cy - 89, 50, 15, OPEL_BG);
+    tft.fillRect(cx - 10, cy + 73, 20, 15, OPEL_BG);
   }
 }
 
-void renderFrame() {
-  spr.fillSprite(OPEL_BG);
+void drawStaticLayout() {
+  tft.fillScreen(OPEL_BG);
+  if (currentScreen == 0) {
+    tft.drawFastHLine(10, 44, 220, OPEL_AMBER);
+    tft.drawFastHLine(10, 45, 220, OPEL_DIM);
+    tft.drawFastHLine(10, 240, 220, OPEL_AMBER);
+    tft.drawFastHLine(10, 241, 220, OPEL_DIM);
+    drawBatteryIcon(14, 286, OPEL_AMBER);
+    tft.drawRoundRect(102, 275, 36, 36, 4, OPEL_AMBER);
+    tft.drawRoundRect(103, 276, 34, 34, 3, OPEL_AMBER);
+    drawFuelIcon(198, 284, OPEL_AMBER);
+  } else {
+    tft.setTextColor(OPEL_AMBER, OPEL_BG);
+    tft.setTextSize(2);
+    tft.setCursor(15, 15);
+    tft.print("ENGINE TEMP:");
+    tft.drawFastHLine(10, 105, 220, OPEL_AMBER);
+    tft.setCursor(15, 120);
+    tft.print("RPM / SPEED:");
+    tft.drawFastHLine(10, 230, 220, OPEL_AMBER);
+  }
+}
 
+void updateScreenData() {
   if (currentScreen == 0) {
     uint16_t tempCol = (coolantTemp > 105) ? TFT_RED : OPEL_AMBER;
     drawThermometer(16, 14, tempCol);
-    spr.setTextColor(tempCol, OPEL_BG);
-    spr.setTextSize(3);
-    spr.setCursor(36, 13);
-    spr.printf("%d", coolantTemp);
-    spr.drawCircle(spr.getCursorX() + 4, 16, 3, tempCol);
+    tft.setTextColor(tempCol, OPEL_BG);
+    tft.setTextSize(3);
+    tft.setCursor(36, 13);
+    tft.printf("%d  ", coolantTemp);
+    tft.drawCircle(95, 16, 3, tempCol);
 
-    spr.setTextColor(OPEL_AMBER, OPEL_BG);
-    spr.setTextSize(3);
-    spr.setCursor(150, 13);
-    spr.printf("%d", outsideTemp);
-    spr.drawCircle(spr.getCursorX() + 4, 16, 3, OPEL_AMBER);
-
-    spr.drawFastHLine(10, 44, 220, OPEL_AMBER);
-    spr.drawFastHLine(10, 45, 220, OPEL_DIM);
+    tft.setTextColor(OPEL_AMBER, OPEL_BG);
+    tft.setTextSize(3);
+    tft.setCursor(150, 13);
+    tft.printf("%d  ", outsideTemp);
+    tft.drawCircle(208, 16, 3, OPEL_AMBER);
 
     drawCarGraphic(120, 145);
 
-    spr.drawFastHLine(10, 240, 220, OPEL_AMBER);
-    spr.drawFastHLine(10, 241, 220, OPEL_DIM);
+    tft.setTextColor(OPEL_AMBER, OPEL_BG);
+    tft.setTextSize(2);
+    tft.setCursor(16, 250);
+    tft.printf("%.1f  ", tripKm);
 
-    spr.setTextColor(OPEL_AMBER, OPEL_BG);
-    spr.setTextSize(2);
-    spr.setCursor(16, 250);
-    spr.printf("%.1f", tripKm);
+    tft.setCursor(135, 250);
+    tft.printf("%lu", odoKm);
 
-    spr.setCursor(135, 250);
-    spr.printf("%lu", odoKm);
+    tft.setCursor(37, 285);
+    tft.printf("%.1f ", batteryVoltage);
 
-    drawBatteryIcon(14, 286, OPEL_AMBER);
-    spr.setTextSize(2);
-    spr.setCursor(37, 285);
-    spr.printf("%.1f", batteryVoltage);
+    tft.setTextSize(3);
+    tft.setCursor(112, 282);
+    tft.print(getGearMT());
 
-    spr.drawRoundRect(102, 275, 36, 36, 4, OPEL_AMBER);
-    spr.drawRoundRect(103, 276, 34, 34, 3, OPEL_AMBER);
-    spr.setTextSize(3);
-    spr.setCursor(112, 282);
-    spr.print(getGearMT());
-
-    spr.setTextSize(2);
-    spr.setCursor(158, 285);
-    spr.printf("%d", fuelLiters);
-    drawFuelIcon(198, 284, OPEL_AMBER);
+    tft.setTextSize(2);
+    tft.setCursor(158, 285);
+    tft.printf("%d ", fuelLiters);
   } else {
-    spr.setTextColor(OPEL_AMBER, OPEL_BG);
-    spr.setTextSize(2);
-    spr.setCursor(15, 15);
-    spr.print("ENGINE TEMP:");
-
     uint16_t tCol = (coolantTemp > 105) ? TFT_RED : OPEL_AMBER;
-    spr.setTextColor(tCol, OPEL_BG);
-    spr.setTextSize(6);
-    spr.setCursor(15, 42);
-    spr.printf("%d C", coolantTemp);
+    tft.setTextColor(tCol, OPEL_BG);
+    tft.setTextSize(6);
+    tft.setCursor(15, 42);
+    tft.printf("%d C  ", coolantTemp);
 
-    spr.drawFastHLine(10, 105, 220, OPEL_AMBER);
+    tft.setTextColor(OPEL_AMBER, OPEL_BG);
+    tft.setTextSize(4);
+    tft.setCursor(15, 145);
+    tft.printf("%d   ", engineRPM);
+    tft.setCursor(15, 185);
+    tft.printf("%d km/h ", vehicleSpeed);
 
-    spr.setTextColor(OPEL_AMBER, OPEL_BG);
-    spr.setTextSize(2);
-    spr.setCursor(15, 120);
-    spr.print("RPM / SPEED:");
-    spr.setTextSize(4);
-    spr.setCursor(15, 145);
-    spr.printf("%d", engineRPM);
-    spr.setCursor(15, 185);
-    spr.printf("%d km/h", vehicleSpeed);
-
-    spr.drawFastHLine(10, 230, 220, OPEL_AMBER);
-
-    spr.setTextSize(2);
-    spr.setCursor(15, 245);
-    spr.printf("BAT: %.1fV", batteryVoltage);
-    spr.setCursor(15, 275);
-    spr.printf("FUEL: %d L", fuelLiters);
+    tft.setTextSize(2);
+    tft.setCursor(15, 245);
+    tft.printf("BAT: %.1fV  ", batteryVoltage);
+    tft.setCursor(15, 275);
+    tft.printf("FUEL: %d L  ", fuelLiters);
   }
-
-  spr.pushSprite(0, 0);
 }
 
 void setup() {
@@ -297,13 +295,11 @@ void setup() {
   tft.init();
   tft.setRotation(0);
   tft.invertDisplay(true);
-  tft.fillScreen(OPEL_BG);
-
-  spr.createSprite(240, 320);
 
   initHSCAN();
   initLSCAN();
-  renderFrame();
+  drawStaticLayout();
+  updateScreenData();
 }
 
 void loop() {
@@ -320,11 +316,12 @@ void loop() {
   if (digitalRead(BTN_PIN) == LOW && (millis() - lastBtnPress > 300)) {
     lastBtnPress = millis();
     currentScreen = (currentScreen + 1) % 2;
-    renderFrame();
+    drawStaticLayout();
+    updateScreenData();
   }
 
-  if (millis() - lastDraw >= 100) {
+  if (millis() - lastDraw >= 250) {
     lastDraw = millis();
-    renderFrame();
+    updateScreenData();
   }
 }
