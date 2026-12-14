@@ -16,7 +16,7 @@ const int MCP_CS_PIN  = 5;
 const int MCP_INT_PIN = 27;
 MCP_CAN LS_CAN(MCP_CS_PIN);
 
-// --- НАЛАШТУВАННЯ КОРИСТУВАЧА (зберігаються в пам'яті ESP32) ---
+// --- НАЛАШТУВАННЯ КОРИСТУВАЧА (NVS) ---
 int colorTheme = 0;           // 0: Янтарна, 1: Червона, 2: Синя
 int gearboxType = 0;          // 0: MT, 1: AT, 2: AMT
 bool hotThermostat = false;   // false: Cold (112°C), true: Hot (116°C)
@@ -34,32 +34,30 @@ int engineRPM = 0;
 int vehicleSpeed = 0;
 int cruiseSpeed = 0;
 bool lowBeamOn = false;
-int dashDimmer = 100;         // Яскравість підсвітки приборки (0-100%)
+int dashDimmer = 100;
 bool sportMode = false;
 bool winterMode = false;
 
-// Одометр та мотогодини
 long totalOdo = 184520;
 float tripA = 0.0;
 float tripB = 0.0;
 float engineHours = 0.0;
 unsigned long lastOdoCalc = 0;
 
-// --- КОНТРОЛЬ ТИСКУ В ШИНАХ (iTPMS ПО ДАТЧИКАХ ABS) ---
-uint16_t wheelSpd[4] = {0, 0, 0, 0};     // FL, FR, RL, RR
+// --- КОНТРОЛЬ ТИСКУ В ШИНАХ (iTPMS) ---
+uint16_t wheelSpd[4] = {0, 0, 0, 0};
 float wheelCalib[4] = {1.0, 1.0, 1.0, 1.0};
 bool tireLowAlert[4] = {false, false, false, false};
 bool tpmsCalibrating = false;
-unsigned long tpmsCalibStart = 0;
 uint32_t tpmsAccum[4] = {0, 0, 0, 0};
 uint32_t tpmsSamples = 0;
 
-// --- САМОДІАГНОСТИКА (ПОМИЛКИ ДВС) ---
+// --- САМОДІАГНОСТИКА (DTC) ---
 String dtcList[8];
 int dtcCount = 0;
 
 // --- СТАН ІНТЕРФЕЙСУ ТА КЕРУВАННЯ ---
-int currentScreen = 0; // 0: Головний, 1: iTPMS, 2: Діагностика, 3: Налаштування
+int currentScreen = 0;
 int menuCursor = 0;
 unsigned long lastDraw = 0;
 unsigned long lastAlertChime = 0;
@@ -67,15 +65,13 @@ unsigned long btnPressTime = 0;
 int lastBtnCode = 0;
 bool btnLongHandled = false;
 
-// Кольори RGB565
 #define COL_BG        0x0000
-#define COL_AMBER_HI  0xFBE0 // Насичений янтарний (день / >90%)
-#define COL_AMBER_LO  0xC9E0 // Приглушений янтарний (ближнє світло + димер)
+#define COL_AMBER_HI  0xFBE0
+#define COL_AMBER_LO  0xC9E0
 #define COL_RED       0xF800
 #define COL_GREEN     0x07E0
 #define COL_BLUE      0x04FF
 
-// --- АДАПТИВНИЙ КОЛІР ПІД ПІДСВІТКУ ПРИБОРКИ ---
 void updateThemeColor() {
   if (colorTheme == 0) {
     mainColor = (lowBeamOn && dashDimmer < 90) ? COL_AMBER_LO : COL_AMBER_HI;
@@ -86,13 +82,11 @@ void updateThemeColor() {
   }
 }
 
-// --- ЗВУКОВИЙ СИГНАЛ НА ШТАТНИЙ ЗУМЕР ПРИБОРКИ ПО LS-CAN ---
 void sendChimeLS() {
   byte chimeData[8] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
   LS_CAN.sendMsgBuf(0x160, 0, 8, chimeData);
 }
 
-// --- ПЕРЕВІРКА ПОРОГІВ ТА ЗВУКОВЕ ПОПЕРЕДЖЕННЯ ---
 void checkWarnings() {
   int maxCoolant = hotThermostat ? 116 : 112;
   bool overheat = (coolantTemp >= maxCoolant) || (gearboxType == 1 && atfTemp >= 120);
@@ -105,7 +99,6 @@ void checkWarnings() {
   }
 }
 
-// --- ЛОГІКА КАЛІБРУВАННЯ ТА ПЕРЕВІРКИ ШИН (iTPMS) ---
 void processTPMS() {
   if (vehicleSpeed < 25 || vehicleSpeed > 130) return;
   if (wheelSpd[0] == 0 || wheelSpd[1] == 0 || wheelSpd[2] == 0 || wheelSpd[3] == 0) return;
@@ -113,7 +106,7 @@ void processTPMS() {
   if (tpmsCalibrating) {
     for (int i = 0; i < 4; i++) tpmsAccum[i] += wheelSpd[i];
     tpmsSamples++;
-    if (tpmsSamples >= 200) { // ~10 секунд руху по прямій
+    if (tpmsSamples >= 200) {
       float avg = (tpmsAccum[0] + tpmsAccum[1] + tpmsAccum[2] + tpmsAccum[3]) / 4.0;
       for (int i = 0; i < 4; i++) {
         wheelCalib[i] = avg / (float)tpmsAccum[i];
@@ -134,7 +127,6 @@ void processTPMS() {
   }
   mean /= 4.0;
 
-  // Спущене колесо крутиться швидше більш ніж на 0.45% (~падіння на 0.8-1.0 атм)
   for (int i = 0; i < 4; i++) {
     if ((norm[i] - mean) / mean > 0.0045) {
       tireLowAlert[i] = true;
@@ -142,7 +134,6 @@ void processTPMS() {
   }
 }
 
-// --- ЗАПИТ ТА ОЧИЩЕННЯ ПОМИЛОК ДВС (OBD-II MODE 03 / 04) ---
 void requestOBD_DTC() {
   dtcCount = 0;
   twai_message_t tx_msg = {};
@@ -173,7 +164,6 @@ String decodeDTC(uint8_t b1, uint8_t b2) {
   return String(buf);
 }
 
-// --- КЕРУВАННЯ ЛІВОЮ КРУТИЛКОЮ НА РУЛІ ---
 void handleSteeringButton(int btn, bool pressed) {
   if (pressed && lastBtnCode == 0) {
     btnPressTime = millis();
@@ -223,7 +213,6 @@ void handleSteeringButton(int btn, bool pressed) {
   }
 }
 
-// --- ЧИТАННЯ ШИНИ HS-CAN (500 кбіт/с) ---
 void readHSCAN() {
   twai_message_t msg;
   while (twai_receive(&msg, 0) == ESP_OK) {
@@ -265,7 +254,6 @@ void readHSCAN() {
   }
 }
 
-// --- ЧИТАННЯ ШИНИ LS-CAN (33.3 кбіт/с) ---
 void readLSCAN() {
   long unsigned int rxId;
   unsigned char len = 0;
@@ -297,7 +285,6 @@ void readLSCAN() {
   }
 }
 
-// --- ВЕКТОРНА ІКОНКА БЛИЖНЬОГО СВІТЛА ---
 void drawHeadlightIcon(int x, int y, uint16_t col) {
   spr.fillCircle(x + 12, y + 8, 6, col);
   spr.fillRect(x + 12, y + 2, 7, 13, COL_BG);
@@ -307,14 +294,41 @@ void drawHeadlightIcon(int x, int y, uint16_t col) {
   }
 }
 
-// --- ЕКРАН 0: ГОЛОВНИЙ ЕКРАН (У СТИЛІ BC_OPEL) ---
 void drawMainScreen() {
   spr.fillSprite(COL_BG);
   updateThemeColor();
 
-  // 1. ВЕРХНЯ ШАПКА (Світло | КПП | Температура впуску/вулиці)
   spr.drawFastHLine(0, 34, 240, mainColor);
   if (lowBeamOn) drawHeadlightIcon(8, 9, COL_GREEN);
 
   spr.setFreeFont(&FreeSansBold9pt7b);
   spr.setTextColor(mainColor, COL_BG);
+  spr.setCursor(98, 23);
+  if (gearboxType == 0) spr.print("MT");
+  else if (gearboxType == 1) spr.print(sportMode ? "AT:S" : (winterMode ? "AT:W" : "AT"));
+  else spr.print("AMT");
+
+  spr.setCursor(168, 23);
+  spr.printf("%d C", showOutsideTemp ? outsideTemp : intakeTemp);
+
+  int maxCoolant = hotThermostat ? 116 : 112;
+  uint16_t tempCol = (coolantTemp >= maxCoolant) ? COL_RED : mainColor;
+  spr.drawRoundRect(6, 42, 228, 78, 8, tempCol);
+  spr.setTextColor(tempCol, COL_BG);
+  spr.setFreeFont(&FreeSansBold9pt7b);
+  spr.setCursor(16, 62);
+  spr.print("COOLANT");
+  spr.setCursor(16, 108);
+  spr.print("TEMP");
+
+  spr.setFreeFont(&FreeSansBold24pt7b);
+  spr.setCursor(115, 98);
+  spr.printf("%d", coolantTemp);
+  spr.setFreeFont(&FreeSansBold12pt7b);
+  spr.print(" C");
+
+  uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.8 || batteryVolt > 15.2)) ? COL_RED : mainColor;
+  spr.drawRoundRect(6, 128, 110, 68, 8, voltCol);
+  spr.setTextColor(voltCol, COL_BG);
+  spr.setFreeFont(&FreeSansBold9pt7b);
+  spr.setCursor(14, 146);
