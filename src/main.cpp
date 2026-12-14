@@ -1,3 +1,4 @@
+#include <Arduino.h>
 #include <TFT_eSPI.h>
 #include <SPI.h>
 #include <mcp_can.h>
@@ -78,7 +79,7 @@ void updateThemeColor() {
 // --- ЗВУКОВИЙ СИГНАЛ НА ШТАТНИЙ ЗУМЕР ПРИБОРКИ (LS-CAN) ---
 void sendChimeLS() {
   byte chimeData[8] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-  LS_CAN.sendMsgBuf(0x160, 0, 8, chimeData); // Запит індикації/зумера IPC
+  LS_CAN.sendMsgBuf(0x160, 0, 8, chimeData);
 }
 
 // --- ЗАПИТ ТА СКИДАННЯ ПОМИЛОК OBD-II ПО HS-CAN ---
@@ -104,7 +105,7 @@ void clearOBD_DTC() {
 }
 
 String decodeDTC(uint8_t b1, uint8_t b2) {
-  const char types[] = {'P', 'C', 'B', 'U'};
+  const char types[4] = {'P', 'C', 'B', 'U'};
   char typeChar = types[(b1 >> 6) & 0x03];
   uint16_t code = ((b1 & 0x3F) << 8) | b2;
   char buf[8];
@@ -119,11 +120,9 @@ void handleSteeringButton(int btn, bool pressed) {
     lastBtnCode = btn;
     btnLongHandled = false;
   } else if (pressed && lastBtnCode == btn && !btnLongHandled) {
-    // Довге натискання (> 800 мс)
     if (millis() - btnPressTime > 800) {
       btnLongHandled = true;
       if (currentScreen == 3) {
-        // Виконання пункту в меню налаштувань
         if (menuCursor == 0) colorTheme = (colorTheme + 1) % 3;
         else if (menuCursor == 1) gearboxType = (gearboxType + 1) % 3;
         else if (menuCursor == 2) hotThermostat = !hotThermostat;
@@ -131,9 +130,8 @@ void handleSteeringButton(int btn, bool pressed) {
         else if (menuCursor == 4) { tripA = 0.0; prefs.putFloat("tripA", 0.0); }
         else if (menuCursor == 5) { tripB = 0.0; prefs.putFloat("tripB", 0.0); }
         else if (menuCursor == 6) {
-          for (int i = 0; i < 4; i++) tireLowAlert[i] = false; // Скидання iTPMS
+          for (int i = 0; i < 4; i++) tireLowAlert[i] = false;
         } else if (menuCursor == 7) {
-          // Збереження та вихід
           prefs.putInt("theme", colorTheme);
           prefs.putInt("gearbox", gearboxType);
           prefs.putBool("thermo", hotThermostat);
@@ -141,14 +139,13 @@ void handleSteeringButton(int btn, bool pressed) {
           currentScreen = 0;
         }
       } else if (currentScreen == 2) {
-        clearOBD_DTC(); // Довге натискання на екрані помилок очищає їх
+        clearOBD_DTC();
       } else {
-        currentScreen = 3; // Вхід у меню налаштувань
+        currentScreen = 3;
         menuCursor = 0;
       }
     }
   } else if (!pressed && lastBtnCode != 0) {
-    // Коротке натискання
     if (!btnLongHandled) {
       if (currentScreen == 3) {
         if (lastBtnCode == 1) menuCursor = (menuCursor > 0) ? menuCursor - 1 : 7;
@@ -168,31 +165,31 @@ void readHSCAN() {
   twai_message_t msg;
   while (twai_receive(&msg, 0) == ESP_OK) {
     switch (msg.identifier) {
-      case 0x108: // Оберти та швидкість (ДВС)
+      case 0x108:
         engineRPM = ((msg.data[1] << 8) | msg.data[2]) / 4;
         vehicleSpeed = ((msg.data[4] << 8) | msg.data[5]) / 128;
         break;
-      case 0x145: // Температура ОЖ та впуску (Astra H / Zafira B HS-CAN)
+      case 0x145:
         coolantTemp = msg.data[1] - 40;
         intakeTemp  = msg.data[3] - 40;
         break;
-      case 0x260: // Швидкість коліс по датчиках ABS (для iTPMS)
-        wheelSpd[0] = (msg.data[0] << 8) | msg.data[1]; // FL
-        wheelSpd[1] = (msg.data[2] << 8) | msg.data[3]; // FR
-        wheelSpd[2] = (msg.data[4] << 8) | msg.data[5]; // RL
-        wheelSpd[3] = (msg.data[6] << 8) | msg.data[7]; // RR
+      case 0x260:
+        wheelSpd[0] = (msg.data[0] << 8) | msg.data[1];
+        wheelSpd[1] = (msg.data[2] << 8) | msg.data[3];
+        wheelSpd[2] = (msg.data[4] << 8) | msg.data[5];
+        wheelSpd[3] = (msg.data[6] << 8) | msg.data[7];
         break;
-      case 0x350: // Статус круїз-контролю
+      case 0x350:
         cruiseSpeed = (msg.data[0] & 0x04) ? msg.data[1] : 0;
         break;
-      case 0x4E8: // Температура масла АКПП (AF17 / AF40)
+      case 0x4E8:
         atfTemp = msg.data[2] - 40;
         break;
-      case 0x7E8: // Відповідь ЕБУ двигуна на OBD-II діагностику (DTC)
+      case 0x7E8:
         if (msg.data[1] == 0x43) {
           dtcCount = 0;
           for (int i = 2; i < 7; i += 2) {
-            if (msg.data[i] != 0 || msg.data[i + 1] != 0) {
+            if ((msg.data[i] != 0 || msg.data[i + 1] != 0) && dtcCount < 8) {
               dtcList[dtcCount++] = decodeDTC(msg.data[i], msg.data[i + 1]);
             }
           }
@@ -211,22 +208,22 @@ void readLSCAN() {
   while (LS_CAN.checkReceive() == CAN_MSGAVAIL) {
     LS_CAN.readMsgBuf(&rxId, &len, buf);
     switch (rxId) {
-      case 0x175: // Напруга бортової мережі (REC / UEC)
+      case 0x175:
         batteryVolt = buf[1] / 10.0;
         break;
-      case 0x206: // Кнопки на рулі (CIM-модуль)
-        if (buf[0] == 0x01) handleSteeringButton(1, true);      // Крутилка ВГОРУ
-        else if (buf[0] == 0x02) handleSteeringButton(2, true); // Крутилка ВНИЗ
-        else handleSteeringButton(0, false);                    // Відпущено
+      case 0x206:
+        if (buf[0] == 0x01) handleSteeringButton(1, true);
+        else if (buf[0] == 0x02) handleSteeringButton(2, true);
+        else handleSteeringButton(0, false);
         break;
-      case 0x230: // Зовнішнє освітлення (Ближнє світло)
+      case 0x230:
         lowBeamOn = (buf[1] & 0x04);
         break;
-      case 0x375: // Рівень палива в баку (літри) та зовнішня температура
+      case 0x375:
         fuelLiters = buf[1] / 2;
         outsideTemp = (buf[3] / 2) - 40;
         break;
-      case 0x510: // Загальний пробіг (ODO) з приборки IPC
+      case 0x510:
         totalOdo = ((long)buf[1] << 16) | ((long)buf[2] << 8) | buf[3];
         break;
     }
@@ -243,7 +240,7 @@ void drawHeadlightIcon(int x, int y, uint16_t col) {
   }
 }
 
-// --- ЕКРАН 0: ГОЛОВНИЙ ЕКРАН (ЗГЛАДЖЕНІ ШРИФТИ) ---
+// --- ЕКРАН 0: ГОЛОВНИЙ ЕКРАН ---
 void drawMainScreen() {
   spr.fillSprite(COL_BG);
   updateThemeColor();
@@ -296,3 +293,30 @@ void drawMainScreen() {
   if (gearboxType == 1) {
     uint16_t atfCol = (atfTemp >= 120) ? COL_RED : mainColor;
     spr.setTextColor(atfCol, COL_BG);
+    spr.setCursor(132, 146);
+    spr.print("ATF TEMP");
+    spr.setFreeFont(&FreeSansBold18pt7b);
+    spr.setCursor(132, 184);
+    spr.printf("%d C", atfTemp);
+  } else {
+    spr.setCursor(132, 146);
+    spr.print("FUEL");
+    spr.setFreeFont(&FreeSansBold18pt7b);
+    spr.setCursor(132, 184);
+    spr.printf("%d L", fuelLiters);
+  }
+
+  // 4. КРУЇЗ ТА МОТОГОДИНИ
+  spr.drawRoundRect(6, 204, 228, 42, 8, mainColor);
+  spr.setTextColor(mainColor, COL_BG);
+  spr.setFreeFont(&FreeSansBold9pt7b);
+  spr.setCursor(16, 230);
+  if (cruiseSpeed > 0) spr.printf("CRUISE: %d km/h", cruiseSpeed);
+  else spr.printf("ENG HOURS: %.1f h", engineHours);
+
+  // 5. НИЖНІЙ БЛОК ОДОМЕТРІВ
+  spr.drawFastHLine(0, 254, 240, mainColor);
+  spr.setFreeFont(&FreeSansBold9pt7b);
+  spr.setCursor(10, 274);
+  spr.printf("A: %.1f", tripA);
+  spr.setCursor(125, 274);
