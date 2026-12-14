@@ -309,3 +309,59 @@ void updateValues(bool forceRedraw) {
 }
 
 void applyBrightnessMode() {
+  activeAmber = lightsOn ? COL_AMBER_NITE : COL_AMBER_DAY;
+  ledcWrite(0, lightsOn ? 80 : 255);
+  drawStaticLayout();
+  updateValues(true);
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  ledcSetup(0, 5000, 8);
+  ledcAttachPin(BL_PIN, 0);
+  ledcWrite(0, 255);
+
+  tft.init();
+  tft.setRotation(2);
+
+  // 3D-логотип Opel із сяйвом (2 секунди при ввімкненні)
+  drawOpelSplash();
+
+  drawStaticLayout();
+  updateValues(true);
+
+  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HS_CAN_TX, HS_CAN_RX, TWAI_MODE_NORMAL);
+  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
+  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
+    twai_start();
+  }
+
+  if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) {
+    LS_CAN.setMode(MCP_NORMAL);
+    lsCanReady = true;
+  }
+}
+
+void loop() {
+  readHSCAN();
+  readLSCAN();
+
+  if (lightsOn != prevLightsOn) {
+    prevLightsOn = lightsOn;
+    applyBrightnessMode();
+  }
+
+  if (millis() - lastTripCalc >= 1000) {
+    lastTripCalc = millis();
+    if (vehicleSpeed > 0) {
+      tripOdo += (vehicleSpeed / 3600.0);
+    }
+  }
+
+  if (millis() - lastDraw >= 200) {
+    lastDraw = millis();
+    updateValues(false);
+  }
+}
