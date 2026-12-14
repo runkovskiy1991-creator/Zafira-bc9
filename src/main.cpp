@@ -5,6 +5,7 @@
 #include "driver/twai.h"
 
 TFT_eSPI tft = TFT_eSPI();
+TFT_eSprite numSpr = TFT_eSprite(&tft); // Компактний спрайт для плавного оновлення цифр
 
 // Піни CAN-шини
 #define HS_CAN_TX GPIO_NUM_21
@@ -18,17 +19,24 @@ bool lsCanReady = false;
 #define COL_AMBER 0xFBE0
 #define COL_RED   0xF800
 
-// Показники (початкові значення для перевірки на столі)
+// Поточні показники
 int coolantTemp = 93;
 float batteryVolt = 13.8;
 int vehicleSpeed = 128;
 long totalOdo = 426876;
 float tripOdo = 37.2;
 
+// Попередні показники (для перемальовування ТІЛЬКИ при зміні)
+int prevCoolant = -999;
+int prevVoltX10 = -999;
+int prevSpeed   = -999;
+long prevTripX10 = -999;
+long prevOdo    = -999;
+
 unsigned long lastDraw = 0;
 unsigned long lastTripCalc = 0;
 
-// Збільшена іконка термометра (лівий верхній кут)
+// Іконка термометра (лівий верхній кут)
 void drawThermometerIcon(int x, int y, uint16_t col) {
   tft.drawRoundRect(x + 4, y, 6, 17, 3, col);
   tft.fillCircle(x + 7, y + 18, 5, col);
@@ -38,7 +46,7 @@ void drawThermometerIcon(int x, int y, uint16_t col) {
   tft.drawFastHLine(x + 12, y + 13, 4, col);
 }
 
-// Збільшена іконка акумулятора (правий верхній кут)
+// Іконка акумулятора (правий верхній кут)
 void drawBatteryIcon(int x, int y, uint16_t col) {
   tft.drawRoundRect(x, y + 4, 24, 15, 2, col);
   tft.fillRect(x + 4, y, 5, 4, col);
@@ -77,7 +85,7 @@ void readLSCAN() {
   }
 }
 
-// Малювання статичної розмітки екрана
+// Малювання статичної розмітки екрана (виконується 1 раз при старті)
 void drawStaticLayout() {
   tft.fillScreen(COL_BG);
 
@@ -93,51 +101,70 @@ void drawStaticLayout() {
   tft.setTextDatum(TL_DATUM);
 }
 
-// Оновлення числових показників
+// Допоміжна функція малювання тексту через маленький спрайт без мерехтіння
+void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t color, uint8_t datum, bool useFont8) {
+  numSpr.createSprite(w, h);
+  numSpr.fillSprite(COL_BG);
+  numSpr.setTextColor(color, COL_BG);
+  numSpr.setTextDatum(datum);
+
+  if (useFont8) {
+    numSpr.setTextFont(8);
+  } else {
+    numSpr.setFreeFont(&FreeSansBold18pt7b);
+  }
+
+  int tx = (datum == MC_DATUM) ? (w / 2) : 0;
+  int ty = h / 2;
+  numSpr.drawString(text, tx, ty);
+  numSpr.pushSprite(x, y);
+  numSpr.deleteSprite();
+}
+
+// Оновлення числових показників ТІЛЬКИ якщо вони змінилися
 void updateValues() {
-  // 1. Лівий верхній кут: Велика температура ОЖ (18pt)
-  uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : COL_AMBER;
-  drawThermometerIcon(12, 12, tempCol);
-  tft.setFreeFont(&FreeSansBold18pt7b);
-  tft.setTextColor(tempCol, COL_BG);
-  tft.setTextPadding(68);
-  tft.setCursor(34, 34);
-  tft.printf("%d", coolantTemp);
+  char buf[16];
 
-  // 2. Правий верхній кут: Великий заряд АКБ (18pt)
-  uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.2 || batteryVolt > 15.2)) ? COL_RED : COL_AMBER;
-  tft.setTextColor(voltCol, COL_BG);
-  tft.setTextPadding(76);
-  tft.setCursor(118, 34);
-  tft.printf("%.1f", batteryVolt);
-  drawBatteryIcon(202, 13, voltCol);
+  // 1. Лівий верхній кут: Температура ОЖ
+  if (coolantTemp != prevCoolant) {
+    prevCoolant = coolantTemp;
+    uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : COL_AMBER;
+    drawThermometerIcon(12, 12, tempCol);
+    sprintf(buf, "%d", coolantTemp);
+    drawSmoothField(34, 8, 66, 32, buf, tempCol, ML_DATUM, false);
+  }
 
-  // 3. По центру: Максимально велика швидкість (FONT 8 - 75px)
-  tft.setTextDatum(MC_DATUM);
-  tft.setTextFont(8);
-  tft.setTextColor(COL_AMBER, COL_BG);
-  tft.setTextPadding(210);
-  char spdBuf[8];
-  sprintf(spdBuf, "%d", vehicleSpeed);
-  tft.drawString(spdBuf, 120, 132);
+  // 2. Правий верхній кут: Заряд АКБ
+  int voltX10 = (int)(batteryVolt * 10.0 + 0.5);
+  if (voltX10 != prevVoltX10) {
+    prevVoltX10 = voltX10;
+    uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.2 || batteryVolt > 15.2)) ? COL_RED : COL_AMBER;
+    sprintf(buf, "%.1f", batteryVolt);
+    drawSmoothField(118, 8, 78, 32, buf, voltCol, ML_DATUM, false);
+    drawBatteryIcon(202, 13, voltCol);
+  }
 
-  // 4. Внизу: Одометри один під одним (збільшений шрифт 18pt)
-  tft.setFreeFont(&FreeSansBold18pt7b);
-  tft.setTextColor(COL_AMBER, COL_BG);
+  // 3. По центру: Велика швидкість (FONT 8)
+  if (vehicleSpeed != prevSpeed) {
+    prevSpeed = vehicleSpeed;
+    sprintf(buf, "%d", vehicleSpeed);
+    drawSmoothField(20, 88, 200, 84, buf, COL_AMBER, MC_DATUM, true);
+  }
 
-  // Верхній рядок знизу — добовий пробіг
-  tft.setTextPadding(200);
-  char tripBuf[16];
-  sprintf(tripBuf, "%.1f", tripOdo);
-  tft.drawString(tripBuf, 120, 256);
+  // 4. Внизу (верхній рядок): Добовий пробіг
+  long tripX10 = (long)(tripOdo * 10.0 + 0.5);
+  if (tripX10 != prevTripX10) {
+    prevTripX10 = tripX10;
+    sprintf(buf, "%.1f", tripOdo);
+    drawSmoothField(20, 238, 200, 34, buf, COL_AMBER, MC_DATUM, false);
+  }
 
-  // Нижній рядок знизу — загальний одометр
-  char odoBuf[16];
-  sprintf(odoBuf, "%06ld", totalOdo);
-  tft.drawString(odoBuf, 120, 296);
-
-  tft.setTextDatum(TL_DATUM);
-  tft.setTextPadding(0);
+  // 5. Внизу (нижній рядок): Загальний одометр
+  if (totalOdo != prevOdo) {
+    prevOdo = totalOdo;
+    sprintf(buf, "%06ld", totalOdo);
+    drawSmoothField(20, 278, 200, 34, buf, COL_AMBER, MC_DATUM, false);
+  }
 }
 
 void setup() {
@@ -167,7 +194,6 @@ void loop() {
   readHSCAN();
   readLSCAN();
 
-  // Підрахунок добового пробігу під час руху
   if (millis() - lastTripCalc >= 1000) {
     lastTripCalc = millis();
     if (vehicleSpeed > 0) {
@@ -175,7 +201,6 @@ void loop() {
     }
   }
 
-  // Оновлення екрана 5 разів на секунду
   if (millis() - lastDraw >= 200) {
     lastDraw = millis();
     updateValues();
