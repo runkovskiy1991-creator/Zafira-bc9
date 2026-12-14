@@ -15,14 +15,14 @@ const int BL_PIN = 32;
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 
-// Кольори
+// Кольори основного інтерфейсу
 #define COL_BG         0x0000
 #define COL_AMBER_DAY  0xD260 // Глибокий темно-помаранчевий (день)
 #define COL_AMBER_NITE 0x7920 // Приглушений темно-помаранчевий (габарити)
 #define COL_RED        0xF800 // Яскраво-червоний
 #define COL_GREEN      0x07E0 // Зелений для ближнього світла
 
-// Поточні показники (демо для перевірки на столі)
+// Поточні показники
 int coolantTemp = 93;
 float batteryVolt = 13.8;
 int vehicleSpeed = 128;
@@ -46,28 +46,82 @@ long prevOdo    = -999;
 unsigned long lastDraw = 0;
 unsigned long lastTripCalc = 0;
 
-// --- ВЕКТОРНА ЗАСТАВКА OPEL ПРИ ВВІМКНЕННІ (2 СЕКУНДИ) ---
+// Допоміжна функція конвертації RGB у 16-бітний колір дисплея
+uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
+  return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+}
+
+// --- 3D-ЛОГОТИП OPEL ІЗ ЗОЛОТИСТИМ СЯЙВОМ ТА ХРОМОВАНОЮ БЛИСКАВКОЮ (2 СЕКУНДИ) ---
 void drawOpelSplash() {
   tft.fillScreen(COL_BG);
   int cx = 120;
-  int cy = 142;
-  uint16_t col = COL_AMBER_DAY;
+  int cy = 160;
 
-  for (int r = 45; r <= 50; r++) {
-    tft.drawCircle(cx, cy, r, col);
+  // 1. М'яке жовто-золотисте сяйво навколо кільця (радіус 52..82 px)
+  for (int r = 82; r >= 52; r--) {
+    float k = (float)(82 - r) / 30.0f; // 0.0 на краю -> 1.0 біля кільця
+    uint8_t red   = (uint8_t)(175.0f * k * k);
+    uint8_t green = (uint8_t)(155.0f * k * k);
+    uint8_t blue  = (uint8_t)(15.0f * k * k);
+    tft.drawCircle(cx, cy, r, rgb565(red, green, blue));
   }
 
-  tft.fillRect(cx - 56, cy - 6, 18, 12, COL_BG);
-  tft.fillRect(cx + 38, cy - 6, 18, 12, COL_BG);
+  // Внутрішнє легке світіння всередині кільця (радіус 32..44 px)
+  for (int r = 32; r <= 44; r++) {
+    float k = (float)(r - 32) / 12.0f;
+    uint8_t red   = (uint8_t)(110.0f * k * k);
+    uint8_t green = (uint8_t)(95.0f * k * k);
+    tft.drawCircle(cx, cy, r, rgb565(red, green, 0));
+  }
 
-  tft.fillTriangle(cx - 66, cy + 4, cx + 6, cy - 11, cx + 2, cy + 1, col);
-  tft.fillTriangle(cx + 66, cy - 4, cx - 6, cy + 11, cx - 2, cy - 1, col);
+  // 2. Об'ємне сріблясто-хромоване кільце (радіус 44..54 px)
+  tft.drawCircle(cx, cy, 54, rgb565(70, 75, 80));
+  tft.drawCircle(cx, cy, 53, rgb565(180, 185, 195));
+  for (int r = 46; r <= 52; r++) {
+    tft.drawCircle(cx, cy, r, rgb565(235, 240, 245)); // Світлий метал під написи
+  }
+  tft.drawCircle(cx, cy, 45, rgb565(150, 155, 165));
+  tft.drawCircle(cx, cy, 44, rgb565(55, 60, 65));
 
+  // 3. Чорні літери "O P E L" зверху по дузі кільця (як на фото)
   tft.setTextDatum(MC_DATUM);
-  tft.setFreeFont(&FreeSansBold12pt7b);
-  tft.setTextColor(col, COL_BG);
-  tft.drawString("O P E L", cx, cy + 76);
+  tft.setTextFont(1);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_BG);
+  tft.drawChar('O', cx - 22, cy - 43);
+  tft.drawChar('P', cx - 8,  cy - 49);
+  tft.drawChar('E', cx + 8,  cy - 49);
+  tft.drawChar('L', cx + 22, cy - 43);
   tft.setTextDatum(TL_DATUM);
+
+  // 4. Об'ємна Z-подібна хромована блискавка Opel (з темною тінню та світлою гранню)
+  uint16_t chromeLight = rgb565(248, 250, 255);
+  uint16_t chromeMid   = rgb565(175, 182, 192);
+  uint16_t chromeDark  = rgb565(75, 82, 92);
+
+  // Чорна підкладка під блискавку для чіткого відділення від кільця
+  tft.fillTriangle(cx - 72, cy - 5, cx + 22, cy - 11, cx - 10, cy + 1, COL_BG);
+  tft.fillTriangle(cx + 72, cy + 5, cx - 22, cy + 11, cx + 10, cy - 1, COL_BG);
+
+  // Верхній клин блискавки (ліворуч -> центр-право)
+  // Світла верхня грань
+  tft.fillTriangle(cx - 70, cy - 4, cx + 20, cy - 10, cx + 10, cy - 4, chromeLight);
+  // Темна нижня грань (3D-об'єм)
+  tft.fillTriangle(cx - 70, cy - 4, cx + 10, cy - 4, cx - 12, cy + 1, chromeDark);
+
+  // Центральна перемичка блискавки
+  tft.fillTriangle(cx + 20, cy - 10, cx + 10, cy - 4, cx - 20, cy + 10, chromeMid);
+  tft.fillTriangle(cx + 10, cy - 4, cx - 10, cy + 4, cx - 20, cy + 10, chromeLight);
+
+  // Нижній клин блискавки (центр-ліво -> праворуч)
+  // Світла верхня грань
+  tft.fillTriangle(cx - 10, cy + 4, cx + 12, cy - 1, cx + 70, cy + 4, chromeLight);
+  // Темна нижня грань
+  tft.fillTriangle(cx - 20, cy + 10, cx - 10, cy + 4, cx + 70, cy + 4, chromeDark);
+
+  // Тонкий світлий блік по контуру блискавки
+  tft.drawLine(cx - 70, cy - 4, cx + 20, cy - 10, chromeLight);
+  tft.drawLine(cx - 20, cy + 10, cx + 70, cy + 4, chromeDark);
 
   delay(2000);
 }
@@ -193,7 +247,7 @@ void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t colo
   } else if (fontSize == 18) {
     numSpr.setFreeFont(&FreeSansBold18pt7b);
   } else {
-    numSpr.setFreeFont(&FreeSansBold12pt7b); // Надійний робочий шрифт 12pt
+    numSpr.setFreeFont(&FreeSansBold12pt7b);
   }
 
   int tx = (datum == MC_DATUM) ? (w / 2) : ((datum == MR_DATUM) ? w : 0);
@@ -255,59 +309,3 @@ void updateValues(bool forceRedraw) {
 }
 
 void applyBrightnessMode() {
-  activeAmber = lightsOn ? COL_AMBER_NITE : COL_AMBER_DAY;
-  ledcWrite(0, lightsOn ? 80 : 255);
-  drawStaticLayout();
-  updateValues(true);
-}
-
-void setup() {
-  Serial.begin(115200);
-
-  ledcSetup(0, 5000, 8);
-  ledcAttachPin(BL_PIN, 0);
-  ledcWrite(0, 255);
-
-  tft.init();
-  tft.setRotation(2);
-
-  // Заставка Opel 2 секунди при старті
-  drawOpelSplash();
-
-  drawStaticLayout();
-  updateValues(true);
-
-  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HS_CAN_TX, HS_CAN_RX, TWAI_MODE_NORMAL);
-  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
-  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
-  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
-    twai_start();
-  }
-
-  if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) {
-    LS_CAN.setMode(MCP_NORMAL);
-    lsCanReady = true;
-  }
-}
-
-void loop() {
-  readHSCAN();
-  readLSCAN();
-
-  if (lightsOn != prevLightsOn) {
-    prevLightsOn = lightsOn;
-    applyBrightnessMode();
-  }
-
-  if (millis() - lastTripCalc >= 1000) {
-    lastTripCalc = millis();
-    if (vehicleSpeed > 0) {
-      tripOdo += (vehicleSpeed / 3600.0);
-    }
-  }
-
-  if (millis() - lastDraw >= 200) {
-    lastDraw = millis();
-    updateValues(false);
-  }
-}
