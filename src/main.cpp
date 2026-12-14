@@ -10,8 +10,13 @@
 #define LS_CAN_INT 27
 #define BTN_PIN 13
 
-#define OPEL_AMBER     0xFD20
-#define OPEL_DIM       0x8200
+// Кольори з урахуванням BGR-порядку вашого дисплея GMT024-08:
+// 0x053F = справжній теплий бурштиново-помаранчевий (Opel Amber)
+// 0x0290 = тьмяний бурштиновий для рамок
+// 0xC200 = темно-синій фон квадрата передачі (як на фото)
+#define OPEL_AMBER     0x053F
+#define OPEL_DIM       0x0290
+#define OPEL_GEAR_BG   0x9180
 #define OPEL_BG        TFT_BLACK
 #define OPEL_HEADLIGHT 0x07E0
 
@@ -27,12 +32,13 @@ int fuelLiters = 39;
 float tripKm = 37.2;
 uint32_t odoKm = 248510;
 
-bool doorFL = false;
+bool doorFL = true;  // Для тесту на столі водійські двері показані відкритими (як на фото)
 bool doorFR = false;
 bool doorRL = false;
 bool doorRR = false;
 bool lightsOn = true;
 bool reverseGear = false;
+bool canConnected = false;
 
 int currentScreen = 0;
 unsigned long lastBtnPress = 0;
@@ -58,6 +64,7 @@ void initLSCAN() {
 void readHSCAN() {
   twai_message_t message;
   while (twai_receive(&message, 0) == ESP_OK) {
+    canConnected = true;
     if (message.identifier == 0x108 && message.data_length_code >= 6) {
       engineRPM = ((message.data[1] << 8) | message.data[2]) / 4;
       vehicleSpeed = ((message.data[4] << 8) | message.data[5]) / 128;
@@ -74,6 +81,10 @@ void readLSCAN() {
     unsigned char len = 0;
     unsigned char rxBuf[8];
     if (CAN_LS.readMsgBuf(&rxId, &len, rxBuf) == CAN_OK) {
+      if (!canConnected) {
+        doorFL = false; // Вимикаємо демо-двері, коли підключились до реальної шини авто
+        canConnected = true;
+      }
       if (rxId == 0x500 && len >= 2) {
         batteryVoltage = rxBuf[1] / 10.0;
       }
@@ -110,14 +121,25 @@ char getGearMT() {
   return '5';
 }
 
+// Іконка температури ОЖ (зліва вгорі)
 void drawThermometer(int x, int y, uint16_t color) {
   tft.drawRoundRect(x + 3, y, 5, 13, 2, color);
   tft.fillCircle(x + 5, y + 14, 4, color);
   tft.fillRect(x + 4, y + 5, 3, 8, color);
-  tft.drawFastHLine(x + 9, y + 3, 3, color);
-  tft.drawFastHLine(x + 9, y + 7, 3, color);
+  tft.drawFastHLine(x + 9, y + 3, 4, color);
+  tft.drawFastHLine(x + 9, y + 7, 4, color);
 }
 
+// Іконка зовнішньої температури / сніжинки (справа вгорі)
+void drawTempRightIcon(int x, int y, uint16_t color) {
+  tft.drawCircle(x + 7, y + 8, 7, color);
+  tft.drawFastVLine(x + 7, y + 3, 10, color);
+  tft.drawFastHLine(x + 2, y + 8, 10, color);
+  tft.drawLine(x + 4, y + 5, x + 10, y + 11, color);
+  tft.drawLine(x + 10, y + 5, x + 4, y + 11, color);
+}
+
+// Іконка акумулятора
 void drawBatteryIcon(int x, int y, uint16_t color) {
   tft.drawRect(x, y + 3, 18, 11, color);
   tft.fillRect(x + 3, y, 3, 3, color);
@@ -127,201 +149,154 @@ void drawBatteryIcon(int x, int y, uint16_t color) {
   tft.drawFastVLine(x + 13, y + 6, 5, color);
 }
 
+// Іконка бензоколонки
 void drawFuelIcon(int x, int y, uint16_t color) {
-  tft.fillRoundRect(x, y, 10, 14, 1, color);
-  tft.fillRect(x + 2, y + 2, 6, 4, OPEL_BG);
-  tft.drawLine(x + 10, y + 3, x + 13, y + 6, color);
-  tft.drawFastVLine(x + 13, y + 6, 6, color);
-  tft.drawFastHLine(x + 10, y + 12, 3, color);
+  tft.fillRoundRect(x, y, 11, 15, 2, color);
+  tft.fillRect(x + 2, y + 2, 7, 4, OPEL_BG);
+  tft.drawLine(x + 11, y + 3, x + 14, y + 6, color);
+  tft.drawFastVLine(x + 14, y + 6, 7, color);
+  tft.drawFastHLine(x + 11, y + 13, 3, color);
 }
 
+// Малювання широкого силуету автомобіля як на фото з Drive2
 void drawCarGraphic(int cx, int cy) {
   uint16_t c = OPEL_AMBER;
-  // Очищаємо тільки зону дверей при їх закритті
-  tft.fillRect(cx - 56, cy - 32, 29, 65, OPEL_BG);
-  tft.fillRect(cx + 27, cy - 32, 29, 65, OPEL_BG);
 
-  tft.drawLine(cx - 26, cy - 58, cx - 18, cy - 72, c);
-  tft.drawLine(cx + 26, cy - 58, cx + 18, cy - 72, c);
-  tft.drawLine(cx - 18, cy - 72, cx + 18, cy - 72, c);
+  // Очищення зони дверей
+  tft.fillRect(cx - 72, cy - 35, 36, 75, OPEL_BG);
+  tft.fillRect(cx + 36, cy - 35, 36, 75, OPEL_BG);
 
-  tft.drawLine(cx - 24, cy - 35, cx - 18, cy - 48, c);
-  tft.drawLine(cx + 24, cy - 35, cx + 18, cy - 48, c);
-  tft.drawLine(cx - 18, cy - 48, cx + 18, cy - 48, c);
-  tft.drawLine(cx - 24, cy - 35, cx + 24, cy - 35, c);
+  // Капот і передній бампер (ширший та плавніший кузов)
+  tft.drawLine(cx - 34, cy - 54, cx - 24, cy - 72, c);
+  tft.drawLine(cx + 34, cy - 54, cx + 24, cy - 72, c);
+  tft.drawLine(cx - 24, cy - 72, cx + 24, cy - 72, c);
+  tft.drawLine(cx - 20, cy - 68, cx + 20, cy - 68, OPEL_DIM);
 
-  tft.drawFastVLine(cx - 26, cy - 58, 118, c);
-  tft.drawFastVLine(cx + 26, cy - 58, 118, c);
+  // Лобове скло
+  tft.drawLine(cx - 32, cy - 30, cx - 24, cy - 48, c);
+  tft.drawLine(cx + 32, cy - 30, cx + 24, cy - 48, c);
+  tft.drawLine(cx - 24, cy - 48, cx + 24, cy - 48, c);
+  tft.drawLine(cx - 32, cy - 30, cx + 32, cy - 30, c);
 
-  tft.drawLine(cx - 22, cy + 42, cx + 22, cy + 42, c);
-  tft.drawLine(cx - 22, cy + 42, cx - 18, cy + 56, c);
-  tft.drawLine(cx + 22, cy + 42, cx + 18, cy + 56, c);
-  tft.drawLine(cx - 18, cy + 56, cx + 18, cy + 56, c);
-  tft.drawLine(cx - 26, cy + 60, cx - 18, cy + 66, c);
-  tft.drawLine(cx + 26, cy + 60, cx + 18, cy + 66, c);
-  tft.drawLine(cx - 18, cy + 66, cx + 18, cy + 66, c);
+  // Боковини кузова
+  tft.drawFastVLine(cx - 34, cy - 54, 116, c);
+  tft.drawFastVLine(cx + 34, cy - 54, 116, c);
 
-  tft.fillTriangle(cx - 26, cy - 36, cx - 34, cy - 32, cx - 26, cy - 30, c);
-  tft.fillTriangle(cx + 26, cy - 36, cx + 34, cy - 32, cx + 26, cy - 30, c);
+  // Стійки даху та поздовжні лінії
+  tft.drawFastVLine(cx - 25, cy - 30, 72, OPEL_DIM);
+  tft.drawFastVLine(cx + 25, cy - 30, 72, OPEL_DIM);
 
+  // Заднє скло і кришка багажника Zafira
+  tft.drawLine(cx - 28, cy + 42, cx + 28, cy + 42, c);
+  tft.drawLine(cx - 28, cy + 42, cx - 24, cy + 56, c);
+  tft.drawLine(cx + 28, cy + 42, cx + 24, cy + 56, c);
+  tft.drawLine(cx - 24, cy + 56, cx + 24, cy + 56, c);
+  tft.drawLine(cx - 34, cy + 62, cx - 24, cy + 68, c);
+  tft.drawLine(cx + 34, cy + 62, cx + 24, cy + 68, c);
+  tft.drawLine(cx - 24, cy + 68, cx + 24, cy + 68, c);
+
+  // Дзеркала заднього виду
+  tft.fillTriangle(cx - 34, cy - 32, cx - 44, cy - 27, cx - 34, cy - 25, c);
+  tft.fillTriangle(cx + 34, cy - 32, cx + 44, cy - 27, cx + 34, cy - 25, c);
+
+  // Передні ліві двері (водій) - відкриті під кутом як на фото
   if (doorFL) {
-    tft.fillRect(cx - 28, cy - 30, 4, 34, OPEL_BG);
-    tft.drawLine(cx - 26, cy - 30, cx - 54, cy - 10, c);
-    tft.drawLine(cx - 54, cy - 10, cx - 50, cy - 6, c);
-    tft.drawLine(cx - 50, cy - 6, cx - 26, cy - 24, c);
+    tft.fillRect(cx - 36, cy - 24, 5, 36, OPEL_BG);
+    tft.drawLine(cx - 34, cy - 24, cx - 68, cy - 2, c);
+    tft.drawLine(cx - 68, cy - 2, cx - 64, cy + 3, c);
+    tft.drawLine(cx - 64, cy + 3, cx - 34, cy - 17, c);
   }
+  // Передні праві двері
   if (doorFR) {
-    tft.fillRect(cx + 25, cy - 30, 4, 34, OPEL_BG);
-    tft.drawLine(cx + 26, cy - 30, cx + 54, cy - 10, c);
-    tft.drawLine(cx + 54, cy - 10, cx + 50, cy - 6, c);
-    tft.drawLine(cx + 50, cy - 6, cx + 26, cy - 24, c);
+    tft.fillRect(cx + 32, cy - 24, 5, 36, OPEL_BG);
+    tft.drawLine(cx + 34, cy - 24, cx + 68, cy - 2, c);
+    tft.drawLine(cx + 68, cy - 2, cx + 64, cy + 3, c);
+    tft.drawLine(cx + 64, cy + 3, cx + 34, cy - 17, c);
   }
+  // Задні ліві двері
   if (doorRL) {
-    tft.fillRect(cx - 28, cy + 6, 4, 32, OPEL_BG);
-    tft.drawLine(cx - 26, cy + 6, cx - 52, cy + 24, c);
-    tft.drawLine(cx - 52, cy + 24, cx - 48, cy + 28, c);
-    tft.drawLine(cx - 48, cy + 28, cx - 26, cy + 12, c);
+    tft.fillRect(cx - 36, cy + 14, 5, 34, OPEL_BG);
+    tft.drawLine(cx - 34, cy + 14, cx - 65, cy + 34, c);
+    tft.drawLine(cx - 65, cy + 34, cx - 61, cy + 39, c);
+    tft.drawLine(cx - 61, cy + 39, cx - 34, cy + 21, c);
   }
+  // Задні праві двері
   if (doorRR) {
-    tft.fillRect(cx + 25, cy + 6, 4, 32, OPEL_BG);
-    tft.drawLine(cx + 26, cy + 6, cx + 52, cy + 24, c);
-    tft.drawLine(cx + 52, cy + 24, cx + 48, cy + 28, c);
-    tft.drawLine(cx + 48, cy + 28, cx + 26, cy + 12, c);
+    tft.fillRect(cx + 32, cy + 14, 5, 34, OPEL_BG);
+    tft.drawLine(cx + 34, cy + 14, cx + 65, cy + 34, c);
+    tft.drawLine(cx + 65, cy + 34, cx + 61, cy + 39, c);
+    tft.drawLine(cx + 61, cy + 39, cx + 34, cy + 21, c);
   }
 
+  // Зелена піктограма світла під авто (як на фото з Drive2)
   if (lightsOn) {
-    tft.drawLine(cx - 16, cy - 75, cx - 24, cy - 88, OPEL_HEADLIGHT);
-    tft.drawLine(cx - 12, cy - 75, cx - 12, cy - 88, OPEL_HEADLIGHT);
-    tft.drawLine(cx + 16, cy - 75, cx + 24, cy - 88, OPEL_HEADLIGHT);
-    tft.drawLine(cx + 12, cy - 75, cx + 12, cy - 88, OPEL_HEADLIGHT);
-
-    tft.fillCircle(cx - 3, cy + 80, 5, OPEL_HEADLIGHT);
-    tft.fillRect(cx - 3, cy + 75, 6, 11, OPEL_BG);
-    tft.drawFastHLine(cx, cy + 77, 7, OPEL_HEADLIGHT);
-    tft.drawFastHLine(cx, cy + 80, 7, OPEL_HEADLIGHT);
-    tft.drawFastHLine(cx, cy + 83, 7, OPEL_HEADLIGHT);
+    tft.fillCircle(cx - 4, cy + 82, 6, OPEL_HEADLIGHT);
+    tft.fillRect(cx - 4, cy + 76, 7, 13, OPEL_BG);
+    tft.drawFastHLine(cx, cy + 78, 9, OPEL_HEADLIGHT);
+    tft.drawFastHLine(cx, cy + 82, 9, OPEL_HEADLIGHT);
+    tft.drawFastHLine(cx, cy + 86, 9, OPEL_HEADLIGHT);
   } else {
-    tft.fillRect(cx - 25, cy - 89, 50, 15, OPEL_BG);
-    tft.fillRect(cx - 10, cy + 73, 20, 15, OPEL_BG);
+    tft.fillRect(cx - 12, cy + 75, 24, 15, OPEL_BG);
   }
 }
 
 void drawStaticLayout() {
   tft.fillScreen(OPEL_BG);
   if (currentScreen == 0) {
-    tft.drawFastHLine(10, 44, 220, OPEL_AMBER);
-    tft.drawFastHLine(10, 45, 220, OPEL_DIM);
-    tft.drawFastHLine(10, 240, 220, OPEL_AMBER);
-    tft.drawFastHLine(10, 241, 220, OPEL_DIM);
+    // Верхня роздільна лінія
+    tft.drawFastHLine(12, 42, 216, OPEL_AMBER);
+    tft.drawFastHLine(12, 43, 216, OPEL_DIM);
+
+    // Нижня роздільна лінія
+    tft.drawFastHLine(12, 242, 216, OPEL_AMBER);
+    tft.drawFastHLine(12, 243, 216, OPEL_DIM);
+
+    // Іконки верхнього та нижнього блоків
+    drawTempRightIcon(206, 13, OPEL_AMBER);
     drawBatteryIcon(14, 286, OPEL_AMBER);
-    tft.drawRoundRect(102, 275, 36, 36, 4, OPEL_AMBER);
-    tft.drawRoundRect(103, 276, 34, 34, 3, OPEL_AMBER);
-    drawFuelIcon(198, 284, OPEL_AMBER);
+    drawFuelIcon(206, 284, OPEL_AMBER);
+
+    // Центральний квадрат індикатора передачі з синьою підсвіткою всередині
+    tft.fillRoundRect(102, 274, 36, 36, 4, OPEL_GEAR_BG);
+    tft.drawRoundRect(102, 274, 36, 36, 4, OPEL_AMBER);
+    tft.drawRoundRect(103, 275, 34, 34, 3, OPEL_AMBER);
   } else {
     tft.setTextColor(OPEL_AMBER, OPEL_BG);
-    tft.setTextSize(2);
-    tft.setCursor(15, 15);
-    tft.print("ENGINE TEMP:");
-    tft.drawFastHLine(10, 105, 220, OPEL_AMBER);
-    tft.setCursor(15, 120);
-    tft.print("RPM / SPEED:");
-    tft.drawFastHLine(10, 230, 220, OPEL_AMBER);
+    tft.drawString("ENGINE TEMP:", 15, 15, 2);
+    tft.drawFastHLine(12, 105, 216, OPEL_AMBER);
+    tft.drawString("RPM / SPEED:", 15, 118, 2);
+    tft.drawFastHLine(12, 230, 216, OPEL_AMBER);
   }
 }
 
 void updateScreenData() {
   if (currentScreen == 0) {
     uint16_t tempCol = (coolantTemp > 105) ? TFT_RED : OPEL_AMBER;
-    drawThermometer(16, 14, tempCol);
+    drawThermometer(16, 13, tempCol);
+    
+    // Охайний шрифт Font 4 (висота 26 пікселів) для температур зверху
     tft.setTextColor(tempCol, OPEL_BG);
-    tft.setTextSize(3);
-    tft.setCursor(36, 13);
-    tft.printf("%d  ", coolantTemp);
-    tft.drawCircle(95, 16, 3, tempCol);
+    char buf[16];
+    sprintf(buf, "%d", coolantTemp);
+    int w1 = tft.drawString(buf, 36, 11, 4);
+    tft.fillRect(36 + w1, 11, 25, 26, OPEL_BG);
+    tft.drawCircle(36 + w1 + 5, 15, 3, tempCol);
 
     tft.setTextColor(OPEL_AMBER, OPEL_BG);
-    tft.setTextSize(3);
-    tft.setCursor(150, 13);
-    tft.printf("%d  ", outsideTemp);
-    tft.drawCircle(208, 16, 3, OPEL_AMBER);
+    sprintf(buf, "%d", outsideTemp);
+    int w2 = tft.drawString(buf, 162, 11, 4);
+    tft.fillRect(162 + w2, 11, 18, 26, OPEL_BG);
+    tft.drawCircle(162 + w2 + 4, 15, 3, OPEL_AMBER);
 
-    drawCarGraphic(120, 145);
+    // Силует автомобіля по центру
+    drawCarGraphic(120, 142);
 
+    // Рядок пробігів (акуратний Font 2)
     tft.setTextColor(OPEL_AMBER, OPEL_BG);
-    tft.setTextSize(2);
-    tft.setCursor(16, 250);
-    tft.printf("%.1f  ", tripKm);
+    sprintf(buf, "%.1f  ", tripKm);
+    tft.drawString(buf, 16, 250, 2);
 
-    tft.setCursor(135, 250);
-    tft.printf("%lu", odoKm);
+    sprintf(buf, "%lu", odoKm);
+    tft.drawRightString(buf, 222, 250, 2);
 
-    tft.setCursor(37, 285);
-    tft.printf("%.1f ", batteryVoltage);
-
-    tft.setTextSize(3);
-    tft.setCursor(112, 282);
-    tft.print(getGearMT());
-
-    tft.setTextSize(2);
-    tft.setCursor(158, 285);
-    tft.printf("%d ", fuelLiters);
-  } else {
-    uint16_t tCol = (coolantTemp > 105) ? TFT_RED : OPEL_AMBER;
-    tft.setTextColor(tCol, OPEL_BG);
-    tft.setTextSize(6);
-    tft.setCursor(15, 42);
-    tft.printf("%d C  ", coolantTemp);
-
-    tft.setTextColor(OPEL_AMBER, OPEL_BG);
-    tft.setTextSize(4);
-    tft.setCursor(15, 145);
-    tft.printf("%d   ", engineRPM);
-    tft.setCursor(15, 185);
-    tft.printf("%d km/h ", vehicleSpeed);
-
-    tft.setTextSize(2);
-    tft.setCursor(15, 245);
-    tft.printf("BAT: %.1fV  ", batteryVoltage);
-    tft.setCursor(15, 275);
-    tft.printf("FUEL: %d L  ", fuelLiters);
-  }
-}
-
-void setup() {
-  Serial.begin(115200);
-  pinMode(BTN_PIN, INPUT_PULLUP);
-  pinMode(LS_CAN_INT, INPUT);
-
-  tft.init();
-  tft.setRotation(0);
-  tft.invertDisplay(true);
-
-  initHSCAN();
-  initLSCAN();
-  drawStaticLayout();
-  updateScreenData();
-}
-
-void loop() {
-  readHSCAN();
-  readLSCAN();
-
-  if (millis() - lastTripCalc >= 1000) {
-    lastTripCalc = millis();
-    if (vehicleSpeed > 0) {
-      tripKm += (vehicleSpeed / 3600.0);
-    }
-  }
-
-  if (digitalRead(BTN_PIN) == LOW && (millis() - lastBtnPress > 300)) {
-    lastBtnPress = millis();
-    currentScreen = (currentScreen + 1) % 2;
-    drawStaticLayout();
-    updateScreenData();
-  }
-
-  if (millis() - lastDraw >= 250) {
-    lastDraw = millis();
-    updateScreenData();
-  }
-}
+    // Вольтаж АКБ (Font 2)
