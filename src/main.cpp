@@ -29,6 +29,7 @@ bool lsCanReady = false;
 int coolantTemp = 93;
 float batteryVolt = 13.8;
 int vehicleSpeed = 128;
+int prevVehicleSpeed = 0;
 long totalOdo = 426876;
 float tripOdo = 37.2;
 
@@ -179,11 +180,16 @@ void drawGradientLine(int yBase) {
   }
 }
 
+void saveTripToMemory() {
+  prefs.putFloat("tripOdo", tripOdo);
+  tripDirty = false;
+  lastTripSave = millis();
+}
+
 void resetTripCounter() {
   tripOdo = 0.0f;
   prevTripX10 = -999;
-  prefs.putFloat("tripOdo", 0.0f);
-  tripDirty = false;
+  saveTripToMemory();
 }
 
 void readHSCAN() {
@@ -216,7 +222,7 @@ void readLSCAN() {
   }
 }
 
-// Скидання добового пробігу суто утриманням кнопки на приборці (1.5 сек)
+// Скидання добового пробігу утриманням кнопки на приборці (1.5 сек)
 void checkHardwareResetButton() {
   if (digitalRead(RESET_BTN_PIN) == LOW) {
     if (hwBtnPressStart == 0) {
@@ -323,6 +329,7 @@ void setup() {
 
   pinMode(RESET_BTN_PIN, INPUT_PULLUP);
 
+  // Завантаження збереженого добового пробігу з флеш-пам'яті
   prefs.begin("bc_opel", false);
   tripOdo = prefs.getFloat("tripOdo", 0.0f);
 
@@ -332,54 +339,48 @@ void setup() {
 
   tft.init();
   tft.setRotation(2);
-  tft.fillScreen(COL_BG);
-  delay(50);
-
-  ledcWrite(0, 255);
-  drawOpelSplash();
-
-  drawStaticLayout();
-  updateValues(true);
-
-  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HS_CAN_TX, HS_CAN_RX, TWAI_MODE_NORMAL);
-  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
-  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
-  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
-    twai_start();
-  }
-
-  if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) {
-    LS_CAN.setMode(MCP_NORMAL);
-    lsCanReady = true;
-  }
+tft.fillScreen(COL_BG);
+delay(50);
+ledcWrite(0, 255);
+drawOpelSplash();
+drawStaticLayout();
+updateValues(true);
+twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HS_CAN_TX, HS_CAN_RX, TWAI_MODE_NORMAL);
+twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
+twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
+twai_start();
 }
-
+if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) {
+LS_CAN.setMode(MCP_NORMAL);
+lsCanReady = true;
+}
+}
 void loop() {
-  readHSCAN();
-  readLSCAN();
-  checkHardwareResetButton();
-
-  if (lightsOn != prevLightsOn) {
-    prevLightsOn = lightsOn;
-    applyBrightnessMode();
-  }
-
-  if (millis() - lastTripCalc >= 1000) {
-    lastTripCalc = millis();
-    if (vehicleSpeed > 0) {
-      tripOdo += (vehicleSpeed / 3600.0f);
-      tripDirty = true;
-    }
-  }
-
-  if (tripDirty && vehicleSpeed == 0 && (millis() - lastTripSave >= 30000)) {
-    lastTripSave = millis();
-    prefs.putFloat("tripOdo", tripOdo);
-    tripDirty = false;
-  }
-
-  if (millis() - lastDraw >= 200) {
-    lastDraw = millis();
-    updateValues(false);
-  }
+readHSCAN();
+readLSCAN();
+checkHardwareResetButton();
+if (lightsOn != prevLightsOn) {
+prevLightsOn = lightsOn;
+applyBrightnessMode();
+}
+// Підрахунок добового пробігу щосекунди
+if (millis() - lastTripCalc >= 1000) {
+lastTripCalc = millis();
+if (vehicleSpeed > 0) {
+tripOdo += (vehicleSpeed / 3600.0f);
+tripDirty = true;
+}
+}
+// Миттєвий запис у пам'ять, коли машина зупинилась, або кожні 10 секунд у русі
+if (tripDirty) {
+if ((vehicleSpeed == 0 && prevVehicleSpeed > 0) || (millis() - lastTripSave >= 10000)) {
+saveTripToMemory();
+}
+}
+prevVehicleSpeed = vehicleSpeed;
+if (millis() - lastDraw >= 200) {
+lastDraw = millis();
+updateValues(false);
+}
 }
