@@ -15,7 +15,7 @@ const int BL_PIN = 32;
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 
-// Кольори (темний насичений помаранчевий та червоний)
+// Кольори (глибокий темно-помаранчевий та червоний)
 #define COL_BG         0x0000
 #define COL_AMBER_DAY  0xD260 // Глибокий темно-помаранчевий (день)
 #define COL_AMBER_NITE 0x7920 // Приглушений темно-помаранчевий (габарити)
@@ -61,6 +61,34 @@ void drawBatteryIcon(int x, int y, uint16_t col) {
   tft.drawFastHLine(x + 4, y + 11, 5, col);
 }
 
+// Малювання фірмової вигнутої лінії як на фото (curveUp: true = краї вгору, false = краї вниз)
+void drawCurvedDivider(int yBase, bool curveUp, uint16_t col) {
+  int thickness = 4; // Товщина лінії в пікселях
+  int xStart = 12;
+  int xEnd = 228;
+  int curveZone = 26; // Довжина загнутого краю
+  int curveHeight = 9; // Висота загину вгору/вниз
+
+  for (int t = 0; t < thickness; t++) {
+    int y = yBase + t;
+    // Пряма центральна частина
+    tft.drawFastHLine(xStart + curveZone, y, (xEnd - xStart) - 2 * curveZone, col);
+
+    // Плавний загин на лівому та правому краях
+    for (int i = 0; i <= curveZone; i++) {
+      float norm = (float)(curveZone - i) / (float)curveZone;
+      int offset = (int)(norm * norm * curveHeight + 0.5);
+      int yCur = curveUp ? (y - offset) : (y + offset);
+
+      tft.drawPixel(xStart + i, yCur, col);
+      tft.drawPixel(xEnd - i, yCur, col);
+      // Додатковий піксель по вертикалі для суцільності вигину
+      tft.drawPixel(xStart + i, curveUp ? (yCur + 1) : (yCur - 1), col);
+      tft.drawPixel(xEnd - i, curveUp ? (yCur + 1) : (yCur - 1), col);
+    }
+  }
+}
+
 void readHSCAN() {
   twai_message_t msg;
   while (twai_receive(&msg, 0) == ESP_OK) {
@@ -93,14 +121,16 @@ void readLSCAN() {
 void drawStaticLayout() {
   tft.fillScreen(COL_BG);
 
-  // Товсті червоні (6 px) закруглені лінії-розділювачі зверху та знизу
-  tft.fillRoundRect(12, 45, 216, 6, 3, COL_RED);
-  tft.fillRoundRect(12, 223, 216, 6, 3, COL_RED);
+  // Верхня червона вигнута лінія (краї загнуті вгору, як на фото)
+  drawCurvedDivider(49, true, COL_RED);
+
+  // Нижня червона вигнута лінія (краї загнуті вниз, як на фото)
+  drawCurvedDivider(220, false, COL_RED);
 
   tft.setTextDatum(MC_DATUM);
   tft.setFreeFont(&FreeSansBold9pt7b);
   tft.setTextColor(activeAmber, COL_BG);
-  tft.drawString("km/h", 120, 196);
+  tft.drawString("km/h", 120, 195);
   tft.setTextDatum(TL_DATUM);
 }
 
@@ -129,9 +159,9 @@ void updateValues(bool forceRedraw) {
   if (forceRedraw || coolantTemp != prevCoolant) {
     prevCoolant = coolantTemp;
     uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : activeAmber;
-    drawThermometerIcon(12, 12, tempCol);
+    drawThermometerIcon(16, 11, tempCol);
     sprintf(buf, "%d", coolantTemp);
-    drawSmoothField(34, 8, 66, 32, buf, tempCol, ML_DATUM, false);
+    drawSmoothField(38, 7, 64, 32, buf, tempCol, ML_DATUM, false);
   }
 
   int voltX10 = (int)(batteryVolt * 10.0 + 0.5);
@@ -139,8 +169,8 @@ void updateValues(bool forceRedraw) {
     prevVoltX10 = voltX10;
     uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.2 || batteryVolt > 15.2)) ? COL_RED : activeAmber;
     sprintf(buf, "%.1f", batteryVolt);
-    drawSmoothField(118, 8, 78, 32, buf, voltCol, ML_DATUM, false);
-    drawBatteryIcon(202, 13, voltCol);
+    drawSmoothField(116, 7, 78, 32, buf, voltCol, ML_DATUM, false);
+    drawBatteryIcon(198, 12, voltCol);
   }
 
   if (forceRedraw || vehicleSpeed != prevSpeed) {
@@ -153,13 +183,13 @@ void updateValues(bool forceRedraw) {
   if (forceRedraw || tripX10 != prevTripX10) {
     prevTripX10 = tripX10;
     sprintf(buf, "%.1f", tripOdo);
-    drawSmoothField(20, 238, 200, 34, buf, activeAmber, MC_DATUM, false);
+    drawSmoothField(32, 238, 176, 34, buf, activeAmber, MC_DATUM, false);
   }
 
   if (forceRedraw || totalOdo != prevOdo) {
     prevOdo = totalOdo;
     sprintf(buf, "%06ld", totalOdo);
-    drawSmoothField(20, 278, 200, 34, buf, activeAmber, MC_DATUM, false);
+    drawSmoothField(32, 278, 176, 34, buf, activeAmber, MC_DATUM, false);
   }
 }
 
