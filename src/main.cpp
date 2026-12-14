@@ -9,21 +9,18 @@ TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite spr = TFT_eSprite(&tft);
 Preferences prefs;
 
-// --- ПІНИ ПІДКЛЮЧЕННЯ ---
 #define HS_CAN_TX GPIO_NUM_21
 #define HS_CAN_RX GPIO_NUM_22
 const int MCP_CS_PIN  = 5;
 const int MCP_INT_PIN = 27;
 MCP_CAN LS_CAN(MCP_CS_PIN);
 
-// --- НАЛАШТУВАННЯ КОРИСТУВАЧА (NVS) ---
-int colorTheme = 0;           // 0: Янтарна, 1: Червона, 2: Синя
-int gearboxType = 0;          // 0: MT, 1: AT, 2: AMT
-bool hotThermostat = false;   // false: Cold (112°C), true: Hot (116°C)
-bool showOutsideTemp = false; // false: IAT (впуск), true: Outside
+int colorTheme = 0;
+int gearboxType = 0;
+bool hotThermostat = false;
+bool showOutsideTemp = false;
 uint16_t mainColor = 0xFBE0;
 
-// --- ПАРАМЕТРИ АВТО (З CAN-ШИНИ) ---
 int coolantTemp = 0;
 int atfTemp = 0;
 int intakeTemp = 0;
@@ -37,38 +34,31 @@ bool lowBeamOn = false;
 bool sportMode = false;
 bool winterMode = false;
 
-// Одометр та мотогодини
 long totalOdo = 0;
 float tripA = 0.0;
 float tripB = 0.0;
 float engineHours = 0.0;
 unsigned long lastOdoCalc = 0;
 
-// --- ДАНІ iTPMS (ТИСК У ШИНАХ ПО ДАТЧИКАХ ABS) ---
-uint16_t wheelSpd[4] = {0, 0, 0, 0}; // FL, FR, RL, RR
-float wheelRatioCalib[4] = {1.0, 1.0, 1.0, 1.0};
+uint16_t wheelSpd[4] = {0, 0, 0, 0};
 bool tireLowAlert[4] = {false, false, false, false};
 
-// --- САМОДІАГНОСТИКА (DTC ПОМИЛКИ) ---
 String dtcList[8];
 int dtcCount = 0;
 
-// --- СТАН ІНТЕРФЕЙСУ ТА КЕРУВАННЯ ---
-int currentScreen = 0; // 0: Головний, 1: iTPMS, 2: Діагностика, 3: Налаштування
+int currentScreen = 0;
 int menuCursor = 0;
 unsigned long lastDraw = 0;
 unsigned long btnPressTime = 0;
 int lastBtnCode = 0;
 bool btnLongHandled = false;
 
-// Кольори RGB565
 #define COL_BG        0x0000
 #define COL_AMBER_HI  0xFBE0
 #define COL_AMBER_LO  0xC9E0
 #define COL_RED       0xF800
 #define COL_GREEN     0x07E0
 #define COL_BLUE      0x04FF
-#define COL_GRAY      0x4208
 
 void updateThemeColor() {
   if (colorTheme == 0) mainColor = lowBeamOn ? COL_AMBER_LO : COL_AMBER_HI;
@@ -76,20 +66,18 @@ void updateThemeColor() {
   else mainColor = COL_BLUE;
 }
 
-// --- ЗВУКОВИЙ СИГНАЛ НА ШТАТНИЙ ЗУМЕР ПРИБОРКИ (LS-CAN) ---
 void sendChimeLS() {
   byte chimeData[8] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
   LS_CAN.sendMsgBuf(0x160, 0, 8, chimeData);
 }
 
-// --- ЗАПИТ ТА СКИДАННЯ ПОМИЛОК OBD-II ПО HS-CAN ---
 void requestOBD_DTC() {
   dtcCount = 0;
   twai_message_t tx_msg = {};
   tx_msg.identifier = 0x7DF;
   tx_msg.data_length_code = 8;
   tx_msg.data[0] = 0x01;
-  tx_msg.data[1] = 0x03; // Mode 03: Read Stored DTCs
+  tx_msg.data[1] = 0x03;
   twai_transmit(&tx_msg, pdMS_TO_TICKS(10));
 }
 
@@ -98,7 +86,7 @@ void clearOBD_DTC() {
   tx_msg.identifier = 0x7DF;
   tx_msg.data_length_code = 8;
   tx_msg.data[0] = 0x01;
-  tx_msg.data[1] = 0x04; // Mode 04: Clear DTCs
+  tx_msg.data[1] = 0x04;
   twai_transmit(&tx_msg, pdMS_TO_TICKS(10));
   dtcCount = 0;
   sendChimeLS();
@@ -113,7 +101,6 @@ String decodeDTC(uint8_t b1, uint8_t b2) {
   return String(buf);
 }
 
-// --- ОБРОБКА КНОПОК ЛІВОЇ КРУТИЛКИ НА РУЛІ ---
 void handleSteeringButton(int btn, bool pressed) {
   if (pressed && lastBtnCode == 0) {
     btnPressTime = millis();
@@ -160,7 +147,6 @@ void handleSteeringButton(int btn, bool pressed) {
   }
 }
 
-// --- ПАРСИНГ ПАКЕТІВ HS-CAN (500 kbps) ---
 void readHSCAN() {
   twai_message_t msg;
   while (twai_receive(&msg, 0) == ESP_OK) {
@@ -199,7 +185,6 @@ void readHSCAN() {
   }
 }
 
-// --- ПАРСИНГ ПАКЕТІВ LS-CAN (33.3 kbps) ---
 void readLSCAN() {
   long unsigned int rxId;
   unsigned char len = 0;
@@ -230,7 +215,6 @@ void readLSCAN() {
   }
 }
 
-// --- МАЛЮВАННЯ ІКОНКИ ФАРИ ---
 void drawHeadlightIcon(int x, int y, uint16_t col) {
   spr.fillCircle(x + 12, y + 8, 6, col);
   spr.fillRect(x + 12, y + 2, 7, 13, COL_BG);
@@ -240,12 +224,10 @@ void drawHeadlightIcon(int x, int y, uint16_t col) {
   }
 }
 
-// --- ЕКРАН 0: ГОЛОВНИЙ ЕКРАН ---
 void drawMainScreen() {
   spr.fillSprite(COL_BG);
   updateThemeColor();
 
-  // 1. ВЕРХНЯ ШАПКА
   spr.drawFastHLine(0, 34, 240, mainColor);
   if (lowBeamOn) drawHeadlightIcon(8, 9, COL_GREEN);
 
@@ -259,7 +241,6 @@ void drawMainScreen() {
   spr.setCursor(168, 23);
   spr.printf("%d C", showOutsideTemp ? outsideTemp : intakeTemp);
 
-  // 2. БЛОК ТЕМПЕРАТУРИ ОЖ (COOLANT)
   int maxCoolant = hotThermostat ? 116 : 112;
   uint16_t tempCol = (coolantTemp >= maxCoolant) ? COL_RED : mainColor;
   spr.drawRoundRect(6, 42, 228, 78, 8, tempCol);
@@ -276,7 +257,6 @@ void drawMainScreen() {
   spr.setFreeFont(&FreeSansBold12pt7b);
   spr.print(" C");
 
-  // 3. СЕРЕДНІЙ РЯД: НАПРУГА ТА АКПП/ПАЛИВО
   uint16_t voltCol = (batteryVolt > 0 && (batteryVolt < 12.8 || batteryVolt > 15.2)) ? COL_RED : mainColor;
   spr.drawRoundRect(6, 128, 110, 68, 8, voltCol);
   spr.setTextColor(voltCol, COL_BG);
@@ -306,7 +286,6 @@ void drawMainScreen() {
     spr.printf("%d L", fuelLiters);
   }
 
-  // 4. КРУЇЗ ТА МОТОГОДИНИ
   spr.drawRoundRect(6, 204, 228, 42, 8, mainColor);
   spr.setTextColor(mainColor, COL_BG);
   spr.setFreeFont(&FreeSansBold9pt7b);
@@ -314,9 +293,50 @@ void drawMainScreen() {
   if (cruiseSpeed > 0) spr.printf("CRUISE: %d km/h", cruiseSpeed);
   else spr.printf("ENG HOURS: %.1f h", engineHours);
 
-  // 5. НИЖНІЙ БЛОК ОДОМЕТРІВ
   spr.drawFastHLine(0, 254, 240, mainColor);
   spr.setFreeFont(&FreeSansBold9pt7b);
   spr.setCursor(10, 274);
   spr.printf("A: %.1f", tripA);
   spr.setCursor(125, 274);
+  spr.printf("B: %.1f", tripB);
+
+  spr.setFreeFont(&FreeSansBold12pt7b);
+  spr.setCursor(10, 308);
+  spr.printf("ODO %06ld km", totalOdo);
+
+  spr.pushSprite(0, 0);
+}
+
+void drawTPMSScreen() {
+  spr.fillSprite(COL_BG);
+  updateThemeColor();
+  spr.setTextColor(mainColor, COL_BG);
+  spr.setFreeFont(&FreeSansBold9pt7b);
+  spr.setCursor(45, 22);
+  spr.print("iTPMS MONITOR");
+  spr.drawFastHLine(0, 32, 240, mainColor);
+
+  spr.drawRoundRect(82, 65, 76, 175, 18, mainColor);
+  spr.drawRoundRect(92, 95, 56, 35, 6, mainColor);
+  spr.drawRoundRect(92, 185, 56, 28, 6, mainColor);
+
+  int wx[4] = {48, 166, 48, 166};
+  int wy[4] = {85, 85, 185, 185};
+  const char* wName[4] = {"FL", "FR", "RL", "RR"};
+
+  for (int i = 0; i < 4; i++) {
+    uint16_t wCol = tireLowAlert[i] ? COL_RED : COL_GREEN;
+    spr.fillRoundRect(wx[i], wy[i], 26, 44, 5, wCol);
+    spr.setTextColor(wCol, COL_BG);
+    spr.setCursor(wx[i] - 4, wy[i] - 6);
+    spr.print(wName[i]);
+  }
+
+  spr.setTextColor(mainColor, COL_BG);
+  spr.setCursor(20, 275);
+  spr.print("Status: Active (ABS)");
+  spr.setCursor(20, 300);
+  spr.print("Hold wheel -> Setup");
+  spr.pushSprite(0, 0);
+}
+
