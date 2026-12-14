@@ -214,7 +214,6 @@ void readLSCAN() {
     }
   }
 }
-
 void drawHeadlightIcon(int x, int y, uint16_t col) {
   spr.fillCircle(x + 12, y + 8, 6, col);
   spr.fillRect(x + 12, y + 2, 7, 13, COL_BG);
@@ -340,3 +339,119 @@ void drawTPMSScreen() {
   spr.pushSprite(0, 0);
 }
 
+void drawDiagScreen() {
+  spr.fillSprite(COL_BG);
+  updateThemeColor();
+  spr.setTextColor(mainColor, COL_BG);
+  spr.setFreeFont(&FreeSansBold9pt7b);
+  spr.setCursor(32, 22);
+  spr.print("ECU DIAGNOSTICS");
+  spr.drawFastHLine(0, 32, 240, mainColor);
+
+  if (dtcCount == 0) {
+    spr.setTextColor(COL_GREEN, COL_BG);
+    spr.setFreeFont(&FreeSansBold12pt7b);
+    spr.setCursor(38, 150);
+    spr.print("NO FAULTS");
+  } else {
+    spr.setTextColor(COL_RED, COL_BG);
+    spr.setFreeFont(&FreeSansBold12pt7b);
+    for (int i = 0; i < dtcCount; i++) {
+      spr.setCursor(25, 65 + i * 32);
+      spr.printf("%d. %s", i + 1, dtcList[i].c_str());
+    }
+  }
+
+  spr.setTextColor(mainColor, COL_BG);
+  spr.setFreeFont(&FreeSansBold9pt7b);
+  spr.setCursor(15, 298);
+  spr.print("Hold UP/DN: Clear DTC");
+  spr.pushSprite(0, 0);
+}
+
+void drawSetupScreen() {
+  spr.fillSprite(COL_BG);
+  updateThemeColor();
+  spr.setTextColor(mainColor, COL_BG);
+  spr.setFreeFont(&FreeSansBold9pt7b);
+  spr.setCursor(55, 22);
+  spr.print("SETUP MENU");
+  spr.drawFastHLine(0, 32, 240, mainColor);
+
+  const char* themes[3] = {"AMBER", "RED", "BLUE"};
+  const char* boxes[3]  = {"MT", "AT", "AMT"};
+
+  char items[8][24];
+  sprintf(items[0], "Theme: %s", themes[colorTheme]);
+  sprintf(items[1], "Gearbox: %s", boxes[gearboxType]);
+  sprintf(items[2], "Thermo: %s", hotThermostat ? "HOT 116" : "COLD 112");
+  sprintf(items[3], "Temp2: %s", showOutsideTemp ? "OUTSIDE" : "INTAKE");
+  sprintf(items[4], "Reset TRIP A");
+  sprintf(items[5], "Reset TRIP B");
+  sprintf(items[6], "Reset iTPMS");
+  sprintf(items[7], "SAVE & EXIT");
+
+  for (int i = 0; i < 8; i++) {
+    int y = 58 + i * 30;
+    if (i == menuCursor) {
+      spr.fillRoundRect(6, y - 18, 228, 25, 4, mainColor);
+      spr.setTextColor(COL_BG, mainColor);
+    } else {
+      spr.setTextColor(mainColor, COL_BG);
+    }
+    spr.setCursor(14, y);
+    spr.print(items[i]);
+  }
+
+  spr.pushSprite(0, 0);
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  prefs.begin("bc_opel", false);
+  colorTheme = prefs.getInt("theme", 0);
+  gearboxType = prefs.getInt("gearbox", 0);
+  hotThermostat = prefs.getBool("thermo", false);
+  showOutsideTemp = prefs.getBool("outTemp", false);
+  tripA = prefs.getFloat("tripA", 0.0);
+  tripB = prefs.getFloat("tripB", 0.0);
+  engineHours = prefs.getFloat("hours", 0.0);
+
+  tft.init();
+  tft.setRotation(0);
+  tft.fillScreen(COL_BG);
+  spr.createSprite(240, 320);
+
+  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HS_CAN_TX, HS_CAN_RX, TWAI_MODE_NORMAL);
+  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
+  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+  twai_driver_install(&g_config, &t_config, &f_config);
+  twai_start();
+
+  LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ);
+  LS_CAN.setMode(MCP_NORMAL);
+}
+
+void loop() {
+  readHSCAN();
+  readLSCAN();
+
+  if (millis() - lastOdoCalc >= 1000) {
+    lastOdoCalc = millis();
+    if (engineRPM > 400) {
+      engineHours += (1.0 / 3600.0);
+      float distKm = vehicleSpeed / 3600.0;
+      tripA += distKm;
+      tripB += distKm;
+    }
+  }
+
+  if (millis() - lastDraw >= 250) {
+    lastDraw = millis();
+    if (currentScreen == 0) drawMainScreen();
+    else if (currentScreen == 1) drawTPMSScreen();
+    else if (currentScreen == 2) drawDiagScreen();
+    else if (currentScreen == 3) drawSetupScreen();
+  }
+}
