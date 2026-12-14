@@ -341,3 +341,45 @@ void setup() {
   drawStaticLayout();
   updateValues(true);
 
+  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HS_CAN_TX, HS_CAN_RX, TWAI_MODE_NORMAL);
+  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
+  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
+    twai_start();
+  }
+
+  if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) {
+    LS_CAN.setMode(MCP_NORMAL);
+    lsCanReady = true;
+  }
+}
+
+void loop() {
+  readHSCAN();
+  readLSCAN();
+  checkHardwareResetButton();
+
+  if (lightsOn != prevLightsOn) {
+    prevLightsOn = lightsOn;
+    applyBrightnessMode();
+  }
+
+  if (millis() - lastTripCalc >= 1000) {
+    lastTripCalc = millis();
+    if (vehicleSpeed > 0) {
+      tripOdo += (vehicleSpeed / 3600.0f);
+      tripDirty = true;
+    }
+  }
+
+  if (tripDirty && vehicleSpeed == 0 && (millis() - lastTripSave >= 30000)) {
+    lastTripSave = millis();
+    prefs.putFloat("tripOdo", tripOdo);
+    tripDirty = false;
+  }
+
+  if (millis() - lastDraw >= 200) {
+    lastDraw = millis();
+    updateValues(false);
+  }
+}
