@@ -622,7 +622,7 @@ void setup() {
   Serial.begin(115200);
 
   tft.init();
-  tft.setRotation(0);
+  tft.setRotation(2);
   tft.fillScreen(COL_BG);
 
   prefs.begin("bc_opel", false);
