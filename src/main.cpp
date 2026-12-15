@@ -175,76 +175,82 @@ void drawGradientLine(int yBase) {
   }
 }
 
-// --- 3D-СИЛУЕТ КРЕМОВО-БЕЖЕВОГО УНІВЕРСАЛА / МІНІВЕНА OPEL (ВИД ЗВЕРХУ) ---
+// --- 3D-СИЛУЕТ OPEL ZAFIRA B У ТЕМНО-КРЕМОВОМУ КОЛЬОРІ (ПО ЗРАЗКУ З ФОТО) ---
 void drawCarDoors(uint8_t mask) {
   tft.fillRect(16, 52, 208, 166, COL_BG);
 
   int cx = 120;
 
-  uint16_t cEdge   = rgb565(125, 108, 86);  // Темний кремовий контур бортів
-  uint16_t cMid    = rgb565(182, 162, 134); // Основний кремово-бежевий металік
-  uint16_t cHigh   = rgb565(222, 204, 176); // Світлий відблиск даху та капота
-  uint16_t cRail   = rgb565(85, 76, 65);    // Рейлінги на даху універсала/мінівена
-  uint16_t cGlass  = rgb565(22, 25, 32);    // Тоноване скло
-  uint16_t cGlassH = rgb565(65, 72, 85);    // Блік на лобовому склі
-  uint16_t cHead   = rgb565(240, 235, 210); // Передні фари
-  uint16_t cTail   = rgb565(180, 20, 20);   // Задні ліхтарі
+  // Палітра темного кремового металіку (повторює 3D-світлотінь як на фото)
+  uint16_t cBodyDark  = rgb565(98, 84, 66);    // Темний кремовий борт / тінь кузова
+  uint16_t cBodyMid   = rgb565(138, 120, 96);  // Основний темно-кремовий тон
+  uint16_t cRoofLight = rgb565(178, 158, 130); // Світліша кремова панель даху та капота
+  uint16_t cChrome    = rgb565(225, 222, 215); // Хром решітки радіатора
+  uint16_t cHeadlight = rgb565(245, 242, 232); // Білі передні фари по кутах
+  uint16_t cGlass     = rgb565(14, 16, 20);    // Глибоке чорне тоноване скло
+  uint16_t cWiper     = rgb565(45, 48, 54);    // Двірники на лобовому склі
+  uint16_t cStop      = rgb565(220, 25, 25);   // Червоний стоп-сигнал та задні ліхтарі
 
-  // 1. Зафарбований 3D-корпус універсала/мінівена (широка корма, подовжений кузов)
-  tft.fillRoundRect(cx - 32, 72, 64, 26, 8, cEdge);   // Передні крила / арки
-  tft.fillRoundRect(cx - 32, 162, 64, 32, 8, cEdge);  // Задні крила / арки
+  // 1. Загальний об'ємний контур кузова Zafira (заокруглений перед, широка корма)
+  tft.fillRoundRect(cx - 28, 56, 56, 148, 18, cBodyDark);
+  tft.fillRoundRect(cx - 27, 130, 54, 74, 10, cBodyDark); // Повна ширина задньої частини
+  tft.fillRoundRect(cx - 25, 58, 50, 144, 15, cBodyMid);
+  tft.fillRoundRect(cx - 24, 130, 48, 72, 8, cBodyMid);
 
-  tft.fillRoundRect(cx - 29, 57, 58, 148, 13, cEdge); // Зовнішній контур кузова
-  tft.fillRoundRect(cx - 26, 59, 52, 144, 11, cMid);  // Основний тон
-  tft.fillRoundRect(cx - 21, 62, 42, 138, 8, cHigh);  // Верхній об'єм
+  // 2. Хромована решітка радіатора з емблемою та передні фари (як на фото)
+  tft.drawLine(cx - 14, 57, cx + 14, 57, cChrome);
+  tft.drawLine(cx - 12, 58, cx + 12, 58, cChrome);
+  tft.fillCircle(cx, 58, 2, cChrome); // Значок Opel на решітці
 
-  // Короткий аеродинамічний капот мінівена/універсала з центральним ребром Opel
-  tft.drawFastVLine(cx, 60, 28, rgb565(242, 228, 202));
-  tft.drawLine(cx - 12, 62, cx - 17, 87, cMid);
-  tft.drawLine(cx + 12, 62, cx + 17, 87, cMid);
+  // Передні фари по краях закругленого бампера
+  tft.fillTriangle(cx - 26, 65, cx - 16, 59, cx - 23, 73, cHeadlight);
+  tft.fillTriangle(cx + 26, 65, cx + 16, 59, cx + 23, 73, cHeadlight);
 
-  // Передні фари та вертикальні задні ліхтарі по краях корми
-  tft.fillTriangle(cx - 25, 64, cx - 14, 60, cx - 22, 70, cHead);
-  tft.fillTriangle(cx + 25, 64, cx + 14, 60, cx + 22, 70, cHead);
-  tft.fillRect(cx - 26, 196, 7, 5, cTail);
-  tft.fillRect(cx + 19, 196, 7, 5, cTail);
+  // 3. Капот (світло-кремова центральна площадка з плавними гранями)
+  tft.fillRoundRect(cx - 19, 61, 38, 28, 8, cRoofLight);
+  tft.drawFastVLine(cx, 61, 24, rgb565(198, 178, 148)); // Легка центральна лінія капота
 
-  // 2. Велике панорамне лобове скло (характерне для Zafira / Astra Caravan)
-  tft.fillTriangle(cx - 22, 89, cx + 22, 89, cx - 19, 111, cGlass);
-  tft.fillTriangle(cx + 22, 89, cx + 19, 111, cx - 19, 111, cGlass);
-  tft.drawLine(cx - 16, 94, cx + 10, 94, cGlassH);
+  // 4. Велике чорне панорамне лобове скло (як на фото, y = 85..112)
+  tft.fillTriangle(cx - 22, 88, cx + 22, 88, cx - 19, 112, cGlass);
+  tft.fillTriangle(cx + 22, 88, cx + 19, 112, cx - 19, 112, cGlass);
+  // Вигнута верхня кромка скла над капотом
+  tft.fillRect(cx - 16, 85, 32, 4, cGlass);
+  // Двірники біля основи скла
+  tft.drawLine(cx - 15, 89, cx - 2, 87, cWiper);
+  tft.drawLine(cx + 1, 89, cx + 15, 87, cWiper);
 
-  // 3. Подовжений дах універсала/мінівена до самої задньої стійки (y = 111..185)
-  tft.fillRoundRect(cx - 19, 111, 38, 74, 3, cHigh);
-  tft.drawRoundRect(cx - 19, 111, 38, 74, 3, cEdge);
+  // 5. Довгий світло-кремовий дах Zafira (плавно звужується до корми, y = 112..188)
+  tft.fillTriangle(cx - 19, 112, cx + 19, 112, cx - 16, 188, cRoofLight);
+  tft.fillTriangle(cx + 19, 112, cx + 16, 188, cx - 16, 188, cRoofLight);
+  // Тонкі темні лінії жолобів даху
+  tft.drawLine(cx - 19, 112, cx - 16, 188, cBodyDark);
+  tft.drawLine(cx + 19, 112, cx + 16, 188, cBodyDark);
 
-  // Фірмові рейлінги вздовж усього даху
-  tft.fillRect(cx - 17, 113, 2, 70, cRail);
-  tft.fillRect(cx + 15, 113, 2, 70, cRail);
-  // Поперечні ребра жорсткості даху
-  tft.drawFastHLine(cx - 14, 138, 28, cMid);
-  tft.drawFastHLine(cx - 14, 164, 28, cMid);
+  // 6. Бокові чорні вікна (3 секції з кожного боку з тонкими стійками)
+  tft.fillRect(cx - 25, 102, 5, 85, cGlass);
+  tft.fillRect(cx + 20, 102, 5, 85, cGlass);
+  tft.fillRect(cx - 25, 134, 5, 2, cBodyDark); // Передня стійка
+  tft.fillRect(cx + 20, 134, 5, 2, cBodyDark);
+  tft.fillRect(cx - 25, 165, 5, 2, cBodyDark); // Задня стійка
+  tft.fillRect(cx + 20, 165, 5, 2, cBodyDark);
 
-  // 4. Подовжене 3-секційне бокове скління (передні двері, задні двері, вікно багажника)
-  tft.fillRect(cx - 25, 105, 5, 83, cGlass);
-  tft.fillRect(cx + 20, 105, 5, 83, cGlass);
-  // Стійки між вікнами (B-pillar та C-pillar у колір кузова)
-  tft.fillRect(cx - 25, 136, 5, 3, cMid);
-  tft.fillRect(cx + 20, 136, 5, 3, cMid);
-  tft.fillRect(cx - 25, 165, 5, 3, cMid);
-  tft.fillRect(cx + 20, 165, 5, 3, cMid);
+  // 7. Задній спойлер з антеною, червоним стопом та чорним склом (y = 185..200)
+  tft.drawFastVLine(cx, 182, 5, cGlass);          // Плавничок антени
+  tft.fillRect(cx - 5, 188, 10, 2, cStop);        // Центральний стоп-сигнал
+  tft.fillTriangle(cx - 17, 190, cx + 17, 190, cx - 21, 199, cGlass);
+  tft.fillTriangle(cx + 17, 190, cx + 21, 199, cx - 21, 199, cGlass);
 
-  // 5. Компактне заднє скло на самій кормі універсала (y = 185..198)
-  tft.fillTriangle(cx - 19, 185, cx + 19, 185, cx - 21, 197, cGlass);
-  tft.fillTriangle(cx + 19, 185, cx + 21, 197, cx - 21, 197, cGlass);
+  // Задні червоні ліхтарі по кутах корми
+  tft.fillTriangle(cx - 26, 194, cx - 21, 199, cx - 25, 200, cStop);
+  tft.fillTriangle(cx + 26, 194, cx + 21, 199, cx + 25, 200, cStop);
 
-  // 6. Об'ємні бокові дзеркала на ніжках
-  tft.fillRoundRect(cx - 39, 95, 11, 6, 3, cHigh);
-  tft.drawRoundRect(cx - 39, 95, 11, 6, 3, cEdge);
-  tft.fillRoundRect(cx + 28, 95, 11, 6, 3, cHigh);
-  tft.drawRoundRect(cx + 28, 95, 11, 6, 3, cEdge);
+  // 8. Бокові дзеркала на ніжках (як на фото)
+  tft.drawLine(cx - 26, 98, cx - 32, 99, cBodyDark);
+  tft.fillTriangle(cx - 30, 98, cx - 39, 99, cx - 38, 102, cBodyMid);
+  tft.drawLine(cx + 26, 98, cx + 32, 99, cBodyDark);
+  tft.fillTriangle(cx + 30, 98, cx + 39, 99, cx + 38, 102, cBodyMid);
 
-  // 7. Відкриті двері та п'ята дверь багажника (яскраво-червоні)
+  // 9. Відкриті двері та п'ята дверь багажника (яскраво-червоні)
   bool dFL = (mask & 0x40);
   bool dRL = (mask & 0x20);
   bool dRR = (mask & 0x08) || (mask & 0x02) || (mask & 0x01);
@@ -252,40 +258,39 @@ void drawCarDoors(uint8_t mask) {
   bool dTrunk = (mask & 0x04);
 
   if (dFL) {
-    tft.fillRect(cx - 30, 104, 5, 34, COL_BG);
+    tft.fillRect(cx - 29, 104, 5, 32, COL_BG);
     for (int w = 0; w < 4; w++) {
-      tft.drawLine(cx - 28, 104 + w, cx - 60, 128 + w, COL_RED);
+      tft.drawLine(cx - 27, 104 + w, cx - 60, 128 + w, COL_RED);
     }
     tft.drawLine(cx - 60, 128, cx - 60, 132, COL_RED);
   }
   if (dFR) {
-    tft.fillRect(cx + 26, 104, 5, 34, COL_BG);
+    tft.fillRect(cx + 25, 104, 5, 32, COL_BG);
     for (int w = 0; w < 4; w++) {
-      tft.drawLine(cx + 28, 104 + w, cx + 60, 128 + w, COL_RED);
+      tft.drawLine(cx + 27, 104 + w, cx + 60, 128 + w, COL_RED);
     }
     tft.drawLine(cx + 60, 128, cx + 60, 132, COL_RED);
   }
   if (dRL) {
-    tft.fillRect(cx - 30, 139, 5, 29, COL_BG);
+    tft.fillRect(cx - 29, 138, 5, 30, COL_BG);
     for (int w = 0; w < 4; w++) {
-      tft.drawLine(cx - 28, 139 + w, cx - 58, 162 + w, COL_RED);
+      tft.drawLine(cx - 27, 138 + w, cx - 58, 162 + w, COL_RED);
     }
     tft.drawLine(cx - 58, 162, cx - 58, 166, COL_RED);
   }
   if (dRR) {
-    tft.fillRect(cx + 26, 139, 5, 29, COL_BG);
+    tft.fillRect(cx + 25, 138, 5, 30, COL_BG);
     for (int w = 0; w < 4; w++) {
-      tft.drawLine(cx + 28, 139 + w, cx + 58, 162 + w, COL_RED);
+      tft.drawLine(cx + 27, 138 + w, cx + 58, 162 + w, COL_RED);
     }
     tft.drawLine(cx + 58, 162, cx + 58, 166, COL_RED);
   }
   if (dTrunk) {
-    // Піднята п'ята дверь (кришка багажника універсала/мінівена)
-    tft.fillRect(cx - 20, 200, 40, 5, COL_BG);
+    tft.fillRect(cx - 20, 201, 40, 4, COL_BG);
     for (int w = 0; w < 3; w++) {
-      tft.drawLine(cx - 19, 185 + w, cx - 24, 210 + w, COL_RED);
-      tft.drawLine(cx + 19, 185 + w, cx + 24, 210 + w, COL_RED);
-      tft.drawLine(cx - 24, 210 + w, cx + 24, 210 + w, COL_RED);
+      tft.drawLine(cx - 18, 189 + w, cx - 23, 211 + w, COL_RED);
+      tft.drawLine(cx + 18, 189 + w, cx + 23, 211 + w, COL_RED);
+      tft.drawLine(cx - 23, 211 + w, cx + 23, 211 + w, COL_RED);
     }
   }
 }
