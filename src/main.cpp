@@ -3,16 +3,24 @@
 #include <SPI.h>
 #include <mcp_can.h>
 #include <Preferences.h>
+#include "driver/twai.h"
 
 TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite numSpr = TFT_eSprite(&tft);
 Preferences prefs;
 
+// Піни підключення
 const int MCP_CS_PIN = 5;
 const int BL_PIN = 32;
 const int RESET_BTN_PIN = 26;
+
+// Вбудований HS-CAN (WCMCU-230: CTX -> 21, CRX -> 22)
+const gpio_num_t HSCAN_TX_PIN = GPIO_NUM_21;
+const gpio_num_t HSCAN_RX_PIN = GPIO_NUM_22;
+
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
+bool hsCanReady = false;
 
 const long INITIAL_TOTAL_ODO = 357537;
 
@@ -30,6 +38,7 @@ double exactTotalOdo = 0.0;
 long totalOdo = 0;
 float tripOdo = 0.0;
 
+// Паливний БК
 float fuelLiters = 45.0f;
 bool fuelInitialized = false;
 double usedFuelLiters = 0.0;
@@ -322,6 +331,76 @@ void resetTripCounter() {
   saveOdoToMemory();
 }
 
+void initHSCAN() {
+  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_LISTEN_ONLY);
+  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
+  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+
+  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
+    if (twai_start() == ESP_OK) {
+      hsCanReady = true;
+    }
+  }
+}
+
+void updateFuelCalculations(float rawLph) {
+  if (rawLph >= 0.4f && rawLph <= 35.0f) {
+    instConsLph = instConsLph * 0.65f + rawLph * 0.35f;
+
+    if (vehicleSpeed >= 5) {
+      float curL100 = (instConsLph / (float)vehicleSpeed) * 100.0f;
+      if (curL100 > 2.0f && curL100 < 38.0f) {
+        instConsL100 = instConsL100 * 0.80f + curL100 * 0.20f;
+        avgConsumption = avgConsumption * 0.995f + curL100 * 0.005f;
+      }
+    }
+  }
+}
+
+// --- ЧИТАННЯ МОТОРНОЇ ШИНИ HS-CAN (500 кбіт/с, WCMCU-230 на пінах 21/22) ---
+void readHSCAN() {
+  if (!hsCanReady) return;
+  twai_message_t rxMsg;
+
+  while (twai_receive(&rxMsg, 0) == ESP_OK) {
+    if (rxMsg.rtr) continue;
+    uint32_t id = rxMsg.identifier;
+    uint8_t len = rxMsg.data_length_code;
+
+    switch (id) {
+      case 0x110: // Оберти та навантаження мотора (ECM HS-CAN)
+        if (len >= 5) {
+          uint16_t rpm = (((uint16_t)rxMsg.data[1] << 8) | rxMsg.data[2]) / 4;
+          uint8_t pedalOrLoad = rxMsg.data[4];
+          if (rpm > 400 && rpm < 7500) {
+            float estLph = 0.55f + (rpm / 1000.0f) * 0.45f + (pedalOrLoad / 255.0f) * 14.0f;
+            updateFuelCalculations(estLph);
+          }
+        }
+        break;
+
+      case 0x130: // Пряме впорскування / витрата палива ЕБУ двигуна (HS-CAN)
+        if (len >= 4) {
+          uint16_t rawInj = ((uint16_t)rxMsg.data[2] << 8) | rxMsg.data[3];
+          if (rawInj > 0 && rawInj < 20000) {
+            // У Z18XER / Z16XER / Z19DT Opel витрата йде у мілілітрах/сек або імпульсах
+            float lph = (rxMsg.data[3] > 5) ? (rxMsg.data[3] * 0.048f) : ((rawInj * 3.6f) / 1000.0f);
+            updateFuelCalculations(lph);
+          }
+        }
+        break;
+
+      case 0x145: // Температура ОЖ з моторного блока (HS-CAN)
+        if (len >= 4) {
+          int t = (int)rxMsg.data[3] - 40;
+          if (t > -30 && t < 150) coolantTemp = t;
+        }
+        break;
+    }
+  }
+}
+
+// --- ЧИТАННЯ САЛОННОЇ ШИНИ LS-CAN (33.3 кбіт/с, MCP2515) ---
 void readLSCAN() {
   if (!lsCanReady) return;
   long unsigned int rxId;
@@ -340,23 +419,6 @@ void readLSCAN() {
         }
         break;
 
-      case 0x130: // Реальне навантаження/впорскування двигуна (байт 3: 0x10 на холостих -> 0xC5 при газуванні)
-        if (len >= 4) {
-          float rawLph = buf[3] * 0.05f;
-          if (rawLph >= 0.4f && rawLph <= 25.0f) {
-            instConsLph = instConsLph * 0.70f + rawLph * 0.30f;
-
-            if (vehicleSpeed >= 5) {
-              float curL100 = (instConsLph / (float)vehicleSpeed) * 100.0f;
-              if (curL100 > 2.5f && curL100 < 35.0f) {
-                instConsL100 = instConsL100 * 0.85f + curL100 * 0.15f;
-                avgConsumption = avgConsumption * 0.995f + curL100 * 0.005f;
-              }
-            }
-          }
-        }
-        break;
-
       case 0x145:
         if (len >= 4) {
           int t = (int)buf[3] - 40;
@@ -364,7 +426,7 @@ void readLSCAN() {
         }
         break;
 
-      case 0x175: // СУВОРО кнопка телефонної трубки (байт 5 == 0x50, ігноруємо коліщатко в байті 6!)
+      case 0x175: // СУВОРО кнопка телефонної трубки (байт 5 == 0x50)
         if (len >= 6) {
           bool phonePressed = ((buf[5] & 0x50) == 0x50);
           if (phonePressed && !phoneBtnPressed && (millis() - lastBtnToggle > 400)) {
@@ -638,10 +700,13 @@ void setup() {
     LS_CAN.setMode(MCP_NORMAL);
     lsCanReady = true;
   }
+
+  initHSCAN();
 }
 
 void loop() {
   readLSCAN();
+  readHSCAN();
   checkHardwareResetButton();
 
   if (lightsOn != prevLightsOn) {
