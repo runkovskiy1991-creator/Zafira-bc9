@@ -8,10 +8,11 @@ TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite numSpr = TFT_eSprite(&tft);
 Preferences prefs;
 
-// Піни підключення (LS-CAN MCP2515, підсвітка та кнопка скидання)
+// Піни підключення
 const int MCP_CS_PIN = 5;
 const int BL_PIN = 32;
 const int RESET_BTN_PIN = 26;
+const int VOLT_ADC_PIN = 34; // Опціонально: дільник напруги від +12V (10 кОм + 2.2 кОм)
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 
@@ -187,7 +188,7 @@ void resetTripCounter() {
   prevTripX10 = -999;
   saveTripToMemory();
 }
-// --- ВИПРАВЛЕНИЙ ПАРСИНГ ПАКЕТІВ ТВОЄЇ OPEL ПО LS-CAN (33.3 кбіт/с) ---
+// --- ЧИТАННЯ ПАКЕТІВ LS-CAN (33.3 кбіт/с) ---
 void readLSCAN() {
   if (!lsCanReady) return;
   long unsigned int rxId;
@@ -199,7 +200,7 @@ void readLSCAN() {
     uint32_t id = rxId & 0x1FFFFFFF;
 
     switch (id) {
-      case 0x108: // Реальна швидкість автомобіля (байти 4-5)
+      case 0x108: // Швидкість автомобіля (байти 4-5)
         if (len >= 6) {
           uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
           vehicleSpeed = rawSpd / 128;
@@ -213,25 +214,53 @@ void readLSCAN() {
         }
         break;
 
-      case 0x230: // Габарити та ближнє світло (байт 1, при вимкнених фарах = 0x00)
+      case 0x175: // Напруга бортової мережі (варіант 1: REC/UEC)
+        if (len >= 2 && buf[1] > 80 && buf[1] < 180) {
+          batteryVolt = buf[1] / 10.0f;
+        }
+        break;
+
+      case 0x448: // Напруга бортової мережі (варіант 2)
+        if (len >= 3 && buf[2] > 80 && buf[2] < 180) {
+          batteryVolt = buf[2] / 10.0f;
+        }
+        break;
+
+      case 0x230: // Габарити та ближнє світло (байт 1)
         if (len >= 2) {
           lightsOn = (buf[1] != 0x00);
           lowBeamOn = (buf[1] != 0x00);
         }
         break;
 
-      case 0x448: // Напруга бортової мережі АКБ (байт 2)
-        if (len >= 3 && buf[2] > 50) {
-          batteryVolt = buf[2] / 10.0f;
+      case 0x510: // Загальний пробіг одометра (варіант 1: прямі км у байтах 1-3)
+        if (len >= 4) {
+          long odo = ((long)buf[1] << 16) | ((long)buf[2] << 8) | buf[3];
+          if (odo > 100 && odo < 999999) totalOdo = odo;
         }
         break;
 
-      case 0x580: // Загальний пробіг одометра IPC (байти 1-3 у 1/16 км)
+      case 0x580: // Загальний пробіг одометра (варіант 2: байти 1-3 у 1/16 км або 1/10 км)
         if (len >= 4) {
-          uint32_t rawOdo = ((uint32_t)buf[1] << 16) | ((uint32_t)buf[2] << 8) | buf[3];
-          totalOdo = rawOdo / 16;
+          uint32_t raw = ((uint32_t)buf[1] << 16) | ((uint32_t)buf[2] << 8) | buf[3];
+          long odo16 = raw / 16;
+          if (odo16 > 100 && odo16 < 999999) totalOdo = odo16;
         }
         break;
+    }
+  }
+}
+
+// Опціональне читання вольтажу АКБ через дільник на GPIO 34 (якщо підключено резистори)
+void readAnalogBattery() {
+  int raw = analogRead(VOLT_ADC_PIN);
+  // Якщо на пін 34 подано сигнал (> 500 одиниць АЦП), розраховуємо напругу
+  if (raw > 500) {
+    // Коефіцієнт для дільника 10 кОм / 2.2 кОм (ділення на 5.545)
+    float vPin = (raw / 4095.0f) * 3.3f;
+    float vBat = vPin * 5.545f;
+    if (vBat > 8.0f && vBat < 18.0f) {
+      batteryVolt = vBat;
     }
   }
 }
@@ -341,6 +370,7 @@ void setup() {
   Serial.begin(115200);
 
   pinMode(RESET_BTN_PIN, INPUT_PULLUP);
+  pinMode(VOLT_ADC_PIN, INPUT);
 
   prefs.begin("bc_opel", false);
   tripOdo = prefs.getFloat("tripOdo", 0.0f);
@@ -368,6 +398,7 @@ void setup() {
 
 void loop() {
   readLSCAN();
+  readAnalogBattery();
   checkHardwareResetButton();
 
   if (lightsOn != prevLightsOn) {
