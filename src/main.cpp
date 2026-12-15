@@ -12,12 +12,11 @@ Preferences prefs;
 const int MCP_CS_PIN = 5;
 const int BL_PIN = 32;
 const int RESET_BTN_PIN = 26;
-const int VOLT_ADC_PIN = 34;
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 
-// Твій точний стартовий пробіг (запишеться в пам'ять і далі рахуватиметься синхронно)
-const long INITIAL_TOTAL_ODO = 356537;
+// Твій точний стартовий пробіг
+const long INITIAL_TOTAL_ODO = 357537;
 
 // Кольори
 #define COL_BG         0x0000
@@ -50,6 +49,7 @@ long prevTripX10 = -999;
 long prevOdo    = -999;
 
 unsigned long lastDraw = 0;
+unsigned long lastVoltReq = 0;
 unsigned long lastTripCalc = 0;
 unsigned long lastTripSave = 0;
 bool odoDirty = false;
@@ -193,7 +193,12 @@ void resetTripCounter() {
   prevTripX10 = -999;
   saveOdoToMemory();
 }
-// --- ЧИТАННЯ ПАКЕТІВ LS-CAN (33.3 кбіт/с) ---
+
+void requestUECVoltage() {
+  if (!lsCanReady) return;
+  byte req[8] = {0x02, 0x21, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00};
+  LS_CAN.sendMsgBuf(0x250, 0, 8, req);
+}
 void readLSCAN() {
   if (!lsCanReady) return;
   long unsigned int rxId;
@@ -205,43 +210,35 @@ void readLSCAN() {
     uint32_t id = rxId & 0x1FFFFFFF;
 
     switch (id) {
-      case 0x108: // Швидкість автомобіля (байти 4-5)
+      case 0x108:
         if (len >= 6) {
           uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
           vehicleSpeed = rawSpd / 128;
         }
         break;
 
-      case 0x145: // Температура ОЖ двигуна (байт 3 - 40)
+      case 0x145:
         if (len >= 4) {
           int t = (int)buf[3] - 40;
           if (t > -30 && t < 150) coolantTemp = t;
         }
         break;
 
-      case 0x170: // Напруга бортової мережі АКБ (байт 2 = 0x7A -> 12.2 В)
-        if (len >= 3 && buf[2] > 70 && buf[2] < 180) {
-          batteryVolt = buf[2] / 10.0f;
-        }
-        break;
-
-      case 0x230: // Габарити та ближнє світло (байт 1)
+      case 0x230:
         if (len >= 2) {
           lightsOn = (buf[1] != 0x00);
           lowBeamOn = (buf[1] != 0x00);
         }
         break;
-    }
-  }
-}
 
-void readAnalogBattery() {
-  int raw = analogRead(VOLT_ADC_PIN);
-  if (raw > 500) {
-    float vPin = (raw / 4095.0f) * 3.3f;
-    float vBat = vPin * 5.545f;
-    if (vBat > 8.0f && vBat < 18.0f) {
-      batteryVolt = vBat;
+      case 0x650:
+        if (len >= 5 && buf[1] == 0x61 && buf[2] == 0x01) {
+          uint8_t rawV = (buf[3] >= 90 && buf[3] <= 170) ? buf[3] : buf[4];
+          if (rawV >= 90 && rawV <= 170) {
+            batteryVolt = rawV / 10.0f;
+          }
+        }
+        break;
     }
   }
 }
@@ -352,7 +349,6 @@ void setup() {
   Serial.begin(115200);
 
   pinMode(RESET_BTN_PIN, INPUT_PULLUP);
-  pinMode(VOLT_ADC_PIN, INPUT);
 
   prefs.begin("bc_opel", false);
   tripOdo = prefs.getFloat("tripOdo", 0.0f);
@@ -381,8 +377,12 @@ void setup() {
 
 void loop() {
   readLSCAN();
-  readAnalogBattery();
   checkHardwareResetButton();
+
+  if (millis() - lastVoltReq >= 1000) {
+    lastVoltReq = millis();
+    requestUECVoltage();
+  }
 
   if (lightsOn != prevLightsOn) {
     prevLightsOn = lightsOn;
