@@ -11,7 +11,7 @@ Preferences prefs;
 
 // Піни підключення
 const int MCP_CS_PIN = 5;
-const int BL_PIN = 32;
+const int BL_PIN = 32;        // Провід BL дисплея -> припаяти на GPIO 32 (D32)
 const int RESET_BTN_PIN = 26;
 
 // Вбудований HS-CAN (WCMCU-230: CTX -> 21, CRX -> 22)
@@ -357,7 +357,6 @@ void updateFuelCalculations(float rawLph) {
   }
 }
 
-// --- ЧИТАННЯ МОТОРНОЇ ШИНИ HS-CAN (500 кбіт/с, WCMCU-230 на пінах 21/22) ---
 void readHSCAN() {
   if (!hsCanReady) return;
   twai_message_t rxMsg;
@@ -368,7 +367,7 @@ void readHSCAN() {
     uint8_t len = rxMsg.data_length_code;
 
     switch (id) {
-      case 0x110: // Оберти та навантаження мотора (ECM HS-CAN)
+      case 0x110:
         if (len >= 5) {
           uint16_t rpm = (((uint16_t)rxMsg.data[1] << 8) | rxMsg.data[2]) / 4;
           uint8_t pedalOrLoad = rxMsg.data[4];
@@ -379,18 +378,17 @@ void readHSCAN() {
         }
         break;
 
-      case 0x130: // Пряме впорскування / витрата палива ЕБУ двигуна (HS-CAN)
+      case 0x130:
         if (len >= 4) {
           uint16_t rawInj = ((uint16_t)rxMsg.data[2] << 8) | rxMsg.data[3];
           if (rawInj > 0 && rawInj < 20000) {
-            // У Z18XER / Z16XER / Z19DT Opel витрата йде у мілілітрах/сек або імпульсах
             float lph = (rxMsg.data[3] > 5) ? (rxMsg.data[3] * 0.048f) : ((rawInj * 3.6f) / 1000.0f);
             updateFuelCalculations(lph);
           }
         }
         break;
 
-      case 0x145: // Температура ОЖ з моторного блока (HS-CAN)
+      case 0x145:
         if (len >= 4) {
           int t = (int)rxMsg.data[3] - 40;
           if (t > -30 && t < 150) coolantTemp = t;
@@ -400,7 +398,6 @@ void readHSCAN() {
   }
 }
 
-// --- ЧИТАННЯ САЛОННОЇ ШИНИ LS-CAN (33.3 кбіт/с, MCP2515) ---
 void readLSCAN() {
   if (!lsCanReady) return;
   long unsigned int rxId;
@@ -426,7 +423,7 @@ void readLSCAN() {
         }
         break;
 
-      case 0x175: // СУВОРО кнопка телефонної трубки (байт 5 == 0x50)
+      case 0x175:
         if (len >= 6) {
           bool phonePressed = ((buf[5] & 0x50) == 0x50);
           if (phonePressed && !phoneBtnPressed && (millis() - lastBtnToggle > 400)) {
@@ -671,8 +668,11 @@ void applyBrightnessMode() {
 }
 
 void setup() {
-  Serial.begin(115200);
+  // Миттєво гасимо підсвітку GPIO 32 до ініціалізації дисплея (захист від білого екрана)
+  pinMode(BL_PIN, OUTPUT);
+  digitalWrite(BL_PIN, LOW);
 
+  Serial.begin(115200);
   pinMode(RESET_BTN_PIN, INPUT_PULLUP);
 
   prefs.begin("bc_opel", false);
@@ -688,7 +688,7 @@ void setup() {
   tft.init();
   tft.setRotation(2);
   tft.fillScreen(COL_BG);
-  delay(50);
+  delay(80);
 
   ledcWrite(0, 255);
   drawOpelSplash();
