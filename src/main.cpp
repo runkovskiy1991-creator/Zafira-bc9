@@ -8,25 +8,22 @@ TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite numSpr = TFT_eSprite(&tft);
 Preferences prefs;
 
-// Піни підключення
 const int MCP_CS_PIN = 5;
 const int BL_PIN = 32;
 const int RESET_BTN_PIN = 26;
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 
-// Твій точний стартовий пробіг
-const long INITIAL_TOTAL_ODO = 357537;
+const long INITIAL_TOTAL_ODO = 357573;
 
-// Кольори
 #define COL_BG         0x0000
-#define COL_AMBER_DAY  0xD260 // Глибокий темно-помаранчевий (день)
-#define COL_AMBER_NITE 0x7920 // Приглушений темно-помаранчевий (габарити)
-#define COL_RED        0xF800 // Яскраво-червоний
-#define COL_GREEN      0x07E0 // Зелений для ближнього світла
-#define COL_BEIGE      0xDF18 // Теплий світло-бежевий колір для кузова авто
+#define COL_AMBER_DAY  0xD260
+#define COL_AMBER_NITE 0x7920
+#define COL_RED        0xF800
+#define COL_GREEN      0x07E0
+#define COL_BEIGE      0x9B8A
+#define COL_BEIGE_DARK 0x4A24
 
-// Поточні показники
 int coolantTemp = 0;
 float batteryVolt = 0.0;
 int vehicleSpeed = 0;
@@ -35,17 +32,15 @@ double exactTotalOdo = 0.0;
 long totalOdo = 0;
 float tripOdo = 0.0;
 
-// Статус освітлення та дверей
 bool lightsOn = false;
 bool lowBeamOn = false;
 bool prevLightsOn = false;
 int prevLowBeam = -1;
 uint16_t activeAmber = COL_AMBER_DAY;
 
-uint8_t doorMask = 0;     // Маска відкритих дверей з ID 0x230 байт 2
+uint8_t doorMask = 0;
 uint8_t prevDoorMask = 0xFF;
 
-// Попередні показники
 int prevCoolant = -999;
 int prevVoltX10 = -999;
 int prevSpeed   = -999;
@@ -64,7 +59,6 @@ uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
 
-// --- ЧІТКИЙ 3D-ЛОГОТИП OPEL (2 СЕКУНДИ ПРИ СТАРТІ) ---
 void drawOpelSplash() {
   tft.fillScreen(COL_BG);
   int cx = 120;
@@ -116,7 +110,6 @@ void drawOpelSplash() {
 
   delay(2000);
 }
-
 void drawThermometerIcon(int x, int y, uint16_t col) {
   tft.drawRoundRect(x + 3, y, 5, 13, 2, col);
   tft.fillCircle(x + 5, y + 14, 4, col);
@@ -184,72 +177,124 @@ void drawGradientLine(int yBase) {
   }
 }
 
-// --- МАЛЮВАННЯ БЕЖЕВОГО АВТОМОБІЛЯ ПО ЦЕНТРУ ПРИ ВІДКРИТТІ ДВЕРЕЙ ---
 void drawCarDoors(uint8_t mask) {
-  tft.fillRect(20, 56, 200, 158, COL_BG);
+  tft.fillRect(18, 54, 204, 162, COL_BG);
 
   int cx = 120;
-  uint16_t bodyCol = COL_BEIGE;
+  uint16_t cMain = COL_BEIGE;
+  uint16_t cDim  = COL_BEIGE_DARK;
 
-  // Контур кузова автомобіля зверху
-  tft.drawRoundRect(cx - 28, 64, 56, 138, 14, bodyCol);
-  tft.drawRoundRect(cx - 27, 65, 54, 136, 13, bodyCol);
+  tft.drawLine(cx - 18, 58, cx + 18, 58, cMain);
+  tft.drawLine(cx - 18, 59, cx + 18, 59, cMain);
+  tft.drawLine(cx - 18, 58, cx - 28, 68, cMain);
+  tft.drawLine(cx + 18, 58, cx + 28, 68, cMain);
+  tft.drawLine(cx - 18, 59, cx - 27, 69, cMain);
+  tft.drawLine(cx + 18, 59, cx + 27, 69, cMain);
 
-  // Лобове скло
-  tft.drawLine(cx - 21, 98, cx + 21, 98, bodyCol);
-  tft.drawLine(cx - 18, 118, cx + 18, 118, bodyCol);
-  tft.drawLine(cx - 21, 98, cx - 18, 118, bodyCol);
-  tft.drawLine(cx + 21, 98, cx + 18, 118, bodyCol);
+  tft.drawLine(cx - 26, 67, cx - 17, 62, cMain);
+  tft.drawLine(cx - 26, 68, cx - 17, 63, cMain);
+  tft.drawLine(cx + 26, 67, cx + 17, 62, cMain);
+  tft.drawLine(cx + 26, 68, cx + 17, 63, cMain);
 
-  // Дах і заднє скло
-  tft.drawRect(cx - 18, 118, 36, 46, bodyCol);
-  tft.drawLine(cx - 18, 164, cx - 21, 182, bodyCol);
-  tft.drawLine(cx + 18, 164, cx + 21, 182, bodyCol);
-  tft.drawLine(cx - 21, 182, cx + 21, 182, bodyCol);
+  tft.drawFastVLine(cx, 60, 32, cDim);
+  tft.drawLine(cx - 13, 63, cx - 18, 92, cDim);
+  tft.drawLine(cx + 13, 63, cx + 18, 92, cDim);
 
-  // Дзеркала
-  tft.drawRoundRect(cx - 36, 100, 8, 5, 2, bodyCol);
-  tft.drawRoundRect(cx + 28, 100, 8, 5, 2, bodyCol);
+  tft.drawFastVLine(cx - 28, 68, 12, cMain);
+  tft.drawFastVLine(cx - 27, 68, 12, cMain);
+  tft.drawLine(cx - 28, 80, cx - 31, 86, cMain);
+  tft.drawFastVLine(cx - 31, 86, 14, cMain);
+  tft.drawLine(cx - 31, 100, cx - 28, 104, cMain);
 
-  // Розкладка бітів дверей твоєї Opel (ID 0x230, байт 2)
-  bool dFL = (mask & 0x40);    // Передня ліва (водійська)
-  bool dFR = (mask & 0x10);    // Передня права (пасажирська)
-  bool dRL = (mask & 0x20);    // Задня ліва
-  bool dRR = (mask & 0x08);    // Задня права
-  bool dTrunk = (mask & 0x04); // Багажник
+  tft.drawFastVLine(cx + 28, 68, 12, cMain);
+  tft.drawFastVLine(cx + 27, 68, 12, cMain);
+  tft.drawLine(cx + 28, 80, cx + 31, 86, cMain);
+  tft.drawFastVLine(cx + 31, 86, 14, cMain);
+  tft.drawLine(cx + 31, 100, cx + 28, 104, cMain);
+
+  tft.drawFastVLine(cx - 28, 104, 58, cMain);
+  tft.drawFastVLine(cx - 27, 104, 58, cMain);
+  tft.drawFastVLine(cx + 28, 104, 58, cMain);
+  tft.drawFastVLine(cx + 27, 104, 58, cMain);
+
+  tft.drawLine(cx - 28, 162, cx - 31, 168, cMain);
+  tft.drawFastVLine(cx - 31, 168, 16, cMain);
+  tft.drawLine(cx - 31, 184, cx - 26, 196, cMain);
+
+  tft.drawLine(cx + 28, 162, cx + 31, 168, cMain);
+  tft.drawFastVLine(cx + 31, 168, 16, cMain);
+  tft.drawLine(cx + 31, 184, cx + 26, 196, cMain);
+
+  tft.drawLine(cx - 26, 196, cx - 18, 203, cMain);
+  tft.drawLine(cx + 26, 196, cx + 18, 203, cMain);
+  tft.drawLine(cx - 18, 203, cx + 18, 203, cMain);
+  tft.drawLine(cx - 18, 202, cx + 18, 202, cMain);
+
+  tft.drawLine(cx - 22, 95, cx - 10, 91, cMain);
+  tft.drawLine(cx - 10, 91, cx + 10, 91, cMain);
+  tft.drawLine(cx + 10, 91, cx + 22, 95, cMain);
+
+  tft.drawLine(cx - 18, 114, cx + 18, 114, cMain);
+  tft.drawLine(cx - 22, 95, cx - 18, 114, cMain);
+  tft.drawLine(cx + 22, 95, cx + 18, 114, cMain);
+
+  tft.drawRect(cx - 18, 114, 36, 52, cMain);
+  tft.drawFastHLine(cx - 18, 140, 36, cDim);
+  tft.drawLine(cx - 24, 106, cx - 24, 172, cDim);
+  tft.drawLine(cx + 24, 106, cx + 24, 172, cDim);
+
+  tft.drawLine(cx - 18, 166, cx - 21, 185, cMain);
+  tft.drawLine(cx + 18, 166, cx + 21, 185, cMain);
+  tft.drawLine(cx - 21, 185, cx + 21, 185, cMain);
+
+  tft.drawLine(cx - 28, 102, cx - 33, 100, cMain);
+  tft.fillRoundRect(cx - 41, 98, 9, 6, 2, cMain);
+  tft.drawLine(cx + 28, 102, cx + 33, 100, cMain);
+  tft.fillRoundRect(cx + 32, 98, 9, 6, 2, cMain);
+
+  bool dFL = (mask & 0x40);
+  bool dRL = (mask & 0x20);
+  bool dRR = (mask & 0x08) || (mask & 0x02);
+  bool dFR = (mask & 0x10) && !dRR;
+  bool dTrunk = (mask & 0x04);
 
   if (dFL) {
-    tft.fillRect(cx - 29, 108, 4, 34, COL_BG);
-    tft.drawLine(cx - 28, 108, cx - 58, 130, COL_RED);
-    tft.drawLine(cx - 28, 111, cx - 55, 133, COL_RED);
-    tft.drawLine(cx - 58, 130, cx - 55, 133, COL_RED);
+    tft.fillRect(cx - 30, 106, 5, 34, COL_BG);
+    for (int w = 0; w < 4; w++) {
+      tft.drawLine(cx - 28, 106 + w, cx - 60, 130 + w, COL_RED);
+    }
+    tft.drawLine(cx - 60, 130, cx - 60, 134, COL_RED);
   }
   if (dFR) {
-    tft.fillRect(cx + 26, 108, 4, 34, COL_BG);
-    tft.drawLine(cx + 28, 108, cx + 58, 130, COL_RED);
-    tft.drawLine(cx + 28, 111, cx + 55, 133, COL_RED);
-    tft.drawLine(cx + 58, 130, cx + 55, 133, COL_RED);
+    tft.fillRect(cx + 26, 106, 5, 34, COL_BG);
+    for (int w = 0; w < 4; w++) {
+      tft.drawLine(cx + 28, 106 + w, cx + 60, 130 + w, COL_RED);
+    }
+    tft.drawLine(cx + 60, 130, cx + 60, 134, COL_RED);
   }
   if (dRL) {
-    tft.fillRect(cx - 29, 144, 4, 30, COL_BG);
-    tft.drawLine(cx - 28, 144, cx - 56, 164, COL_RED);
-    tft.drawLine(cx - 28, 147, cx - 53, 167, COL_RED);
-    tft.drawLine(cx - 56, 164, cx - 53, 167, COL_RED);
+    tft.fillRect(cx - 30, 142, 5, 28, COL_BG);
+    for (int w = 0; w < 4; w++) {
+      tft.drawLine(cx - 28, 142 + w, cx - 58, 164 + w, COL_RED);
+    }
+    tft.drawLine(cx - 58, 164, cx - 58, 168, COL_RED);
   }
   if (dRR) {
-    tft.fillRect(cx + 26, 144, 4, 30, COL_BG);
-    tft.drawLine(cx + 28, 144, cx + 56, 164, COL_RED);
-    tft.drawLine(cx + 28, 147, cx + 53, 167, COL_RED);
-    tft.drawLine(cx + 56, 164, cx + 53, 167, COL_RED);
+    tft.fillRect(cx + 26, 142, 5, 28, COL_BG);
+    for (int w = 0; w < 4; w++) {
+      tft.drawLine(cx + 28, 142 + w, cx + 58, 164 + w, COL_RED);
+    }
+    tft.drawLine(cx + 58, 164, cx + 58, 168, COL_RED);
   }
   if (dTrunk) {
-    tft.fillRect(cx - 18, 200, 36, 4, COL_BG);
-    tft.drawLine(cx - 18, 190, cx - 22, 208, COL_RED);
-    tft.drawLine(cx + 18, 190, cx + 22, 208, COL_RED);
-    tft.drawLine(cx - 22, 208, cx + 22, 208, COL_RED);
+    tft.fillRect(cx - 18, 201, 36, 4, COL_BG);
+    for (int w = 0; w < 3; w++) {
+      tft.drawLine(cx - 18, 192 + w, cx - 23, 210 + w, COL_RED);
+      tft.drawLine(cx + 18, 192 + w, cx + 23, 210 + w, COL_RED);
+      tft.drawLine(cx - 23, 210 + w, cx + 23, 210 + w, COL_RED);
+    }
   }
 }
-
 void saveOdoToMemory() {
   prefs.putFloat("tripOdo", tripOdo);
   prefs.putDouble("totalOdo", exactTotalOdo);
@@ -262,7 +307,7 @@ void resetTripCounter() {
   prevTripX10 = -999;
   saveOdoToMemory();
 }
-// --- ПАРСИНГ 100% ПЕРЕВІРЕНИХ ПАКЕТІВ LS-CAN (33.3 кбіт/с) ---
+
 void readLSCAN() {
   if (!lsCanReady) return;
   long unsigned int rxId;
@@ -274,27 +319,27 @@ void readLSCAN() {
     uint32_t id = rxId & 0x1FFFFFFF;
 
     switch (id) {
-      case 0x108: // Швидкість автомобіля (байти 4-5)
+      case 0x108:
         if (len >= 6) {
           uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
           vehicleSpeed = rawSpd / 128;
         }
         break;
 
-      case 0x145: // Температура ОЖ двигуна (байт 3 - 40)
+      case 0x145:
         if (len >= 4) {
           int t = (int)buf[3] - 40;
           if (t > -30 && t < 150) coolantTemp = t;
         }
         break;
 
-      case 0x230: // Статус відкритих дверей (байт 2)
+      case 0x230:
         if (len >= 3) {
-          doorMask = buf[2] & 0x7C;
+          doorMask = buf[2] & 0x7E;
         }
         break;
 
-      case 0x305: // Ближнє світло та габарити (байт 2: біт 0x80)
+      case 0x305:
         if (len >= 3) {
           bool beam = ((buf[2] & 0x80) != 0);
           lightsOn = beam;
@@ -302,7 +347,7 @@ void readLSCAN() {
         }
         break;
 
-      case 0x500: // Реальна напруга бортової мережі АКБ (байт 1 * 0.128 В)
+      case 0x500:
         if (len >= 2 && buf[1] > 60 && buf[1] < 140) {
           batteryVolt = buf[1] * 0.128f;
         }
@@ -365,7 +410,6 @@ void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t colo
 void updateValues(bool forceRedraw) {
   char buf[16];
 
-  // 1. Температура ОЖ
   if (forceRedraw || coolantTemp != prevCoolant) {
     prevCoolant = coolantTemp;
     uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : activeAmber;
@@ -374,13 +418,11 @@ void updateValues(bool forceRedraw) {
     drawSmoothField(31, 9, 48, 26, buf, tempCol, ML_DATUM, 12);
   }
 
-  // 2. Зелена фара ближнього світла
   if (forceRedraw || (int)lowBeamOn != prevLowBeam) {
     prevLowBeam = (int)lowBeamOn;
     drawLowBeamIcon(105, 12, lowBeamOn);
   }
 
-  // 3. Напруга АКБ
   int voltX10 = (int)(batteryVolt * 10.0 + 0.5);
   if (forceRedraw || voltX10 != prevVoltX10) {
     prevVoltX10 = voltX10;
@@ -390,7 +432,6 @@ void updateValues(bool forceRedraw) {
     drawBatteryIcon(208, 14, voltCol);
   }
 
-  // 4. Центральна зона: якщо відкриті двері -> малюємо бежеву машинку; якщо закриті -> швидкість
   if (forceRedraw || doorMask != prevDoorMask) {
     bool wasOpen = (prevDoorMask != 0);
     bool isOpen = (doorMask != 0);
@@ -400,7 +441,7 @@ void updateValues(bool forceRedraw) {
       drawCarDoors(doorMask);
     } else {
       if (wasOpen) {
-        tft.fillRect(20, 56, 200, 158, COL_BG);
+        tft.fillRect(18, 54, 204, 162, COL_BG);
         tft.setTextDatum(MC_DATUM);
         tft.setFreeFont(&FreeSansBold9pt7b);
         tft.setTextColor(activeAmber, COL_BG);
@@ -417,7 +458,6 @@ void updateValues(bool forceRedraw) {
     drawSmoothField(20, 88, 200, 84, buf, activeAmber, MC_DATUM, 8);
   }
 
-  // 5. Нижній блок: добовий та загальний пробіги
   long tripX10 = (long)(tripOdo * 10.0 + 0.5);
   if (forceRedraw || tripX10 != prevTripX10) {
     prevTripX10 = tripX10;
