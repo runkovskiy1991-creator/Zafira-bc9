@@ -8,7 +8,7 @@ TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite numSpr = TFT_eSprite(&tft);
 Preferences prefs;
 
-// Піни підключення (потрібен лише LS-CAN MCP2515!)
+// Піни підключення (LS-CAN MCP2515, підсвітка та кнопка скидання)
 const int MCP_CS_PIN = 5;
 const int BL_PIN = 32;
 const int RESET_BTN_PIN = 26;
@@ -187,7 +187,7 @@ void resetTripCounter() {
   prevTripX10 = -999;
   saveTripToMemory();
 }
-// --- ПАРСИНГ РЕАЛЬНИХ ПАКЕТІВ ТВОЄЇ OPEL ПО LS-CAN (33.3 кбіт/с) ---
+// --- ВИПРАВЛЕНИЙ ПАРСИНГ ПАКЕТІВ ТВОЄЇ OPEL ПО LS-CAN (33.3 кбіт/с) ---
 void readLSCAN() {
   if (!lsCanReady) return;
   long unsigned int rxId;
@@ -199,18 +199,24 @@ void readLSCAN() {
     uint32_t id = rxId & 0x1FFFFFFF;
 
     switch (id) {
-      case 0x145: // Температура ОЖ (байт 3) та швидкість авто (байти 4-5)
+      case 0x108: // Реальна швидкість автомобіля (байти 4-5)
         if (len >= 6) {
-          coolantTemp = (int)buf[3] - 40;
           uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
-          vehicleSpeed = (rawSpd > 10) ? (rawSpd / 128) : 0;
+          vehicleSpeed = rawSpd / 128;
         }
         break;
 
-      case 0x230: // Габарити та ближнє світло (байт 0)
-        if (len >= 1) {
-          lightsOn = ((buf[0] & 0x07) != 0);
-          lowBeamOn = ((buf[0] & 0x04) != 0 || (buf[0] & 0x01) != 0);
+      case 0x145: // Температура ОЖ двигуна (байт 3 - 40)
+        if (len >= 4) {
+          int t = (int)buf[3] - 40;
+          if (t > -30 && t < 150) coolantTemp = t;
+        }
+        break;
+
+      case 0x230: // Габарити та ближнє світло (байт 1, при вимкнених фарах = 0x00)
+        if (len >= 2) {
+          lightsOn = (buf[1] != 0x00);
+          lowBeamOn = (buf[1] != 0x00);
         }
         break;
 
