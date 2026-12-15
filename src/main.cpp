@@ -24,6 +24,7 @@ const long INITIAL_TOTAL_ODO = 357537;
 #define COL_AMBER_NITE 0x7920 // Приглушений темно-помаранчевий (габарити)
 #define COL_RED        0xF800 // Яскраво-червоний
 #define COL_GREEN      0x07E0 // Зелений для ближнього світла
+#define COL_BEIGE      0xDF18 // Теплий світло-бежевий колір для кузова авто
 
 // Поточні показники
 int coolantTemp = 0;
@@ -183,13 +184,12 @@ void drawGradientLine(int yBase) {
   }
 }
 
-// --- МАЛЮВАННЯ АВТОМОБІЛЯ ПО ЦЕНТРУ ПРИ ВІДКРИТТІ ДВЕРЕЙ (ЗАМІСТЬ ШВИДКОСТІ) ---
+// --- МАЛЮВАННЯ БЕЖЕВОГО АВТОМОБІЛЯ ПО ЦЕНТРУ ПРИ ВІДКРИТТІ ДВЕРЕЙ ---
 void drawCarDoors(uint8_t mask) {
-  // Очищуємо центральну зону між червоними лініями
   tft.fillRect(20, 56, 200, 158, COL_BG);
 
   int cx = 120;
-  uint16_t bodyCol = activeAmber;
+  uint16_t bodyCol = COL_BEIGE;
 
   // Контур кузова автомобіля зверху
   tft.drawRoundRect(cx - 28, 64, 56, 138, 14, bodyCol);
@@ -211,12 +211,12 @@ void drawCarDoors(uint8_t mask) {
   tft.drawRoundRect(cx - 36, 100, 8, 5, 2, bodyCol);
   tft.drawRoundRect(cx + 28, 100, 8, 5, 2, bodyCol);
 
-  // Розбір бітів дверей (0x40 = водійська FL, 0x20 = пасажирська FR, 0x10 = задня ліва RL, 0x08 = задня права RR, 0x04 = багажник)
-  bool dFL = (mask & 0x40);
-  bool dFR = (mask & 0x20);
-  bool dRL = (mask & 0x10);
-  bool dRR = (mask & 0x08);
-  bool dTrunk = (mask & 0x04);
+  // Розкладка бітів дверей твоєї Opel (ID 0x230, байт 2)
+  bool dFL = (mask & 0x40);    // Передня ліва (водійська)
+  bool dFR = (mask & 0x10);    // Передня права (пасажирська)
+  bool dRL = (mask & 0x20);    // Задня ліва
+  bool dRR = (mask & 0x08);    // Задня права
+  bool dTrunk = (mask & 0x04); // Багажник
 
   if (dFL) {
     tft.fillRect(cx - 29, 108, 4, 34, COL_BG);
@@ -262,7 +262,6 @@ void resetTripCounter() {
   prevTripX10 = -999;
   saveOdoToMemory();
 }
-
 // --- ПАРСИНГ 100% ПЕРЕВІРЕНИХ ПАКЕТІВ LS-CAN (33.3 кбіт/с) ---
 void readLSCAN() {
   if (!lsCanReady) return;
@@ -289,9 +288,9 @@ void readLSCAN() {
         }
         break;
 
-      case 0x230: // Статус відкритих дверей (байт 2: 0x40 = водійська дверка)
+      case 0x230: // Статус відкритих дверей (байт 2)
         if (len >= 3) {
-          doorMask = buf[2] & 0x7C; // Біти дверей та багажника
+          doorMask = buf[2] & 0x7C;
         }
         break;
 
@@ -391,7 +390,7 @@ void updateValues(bool forceRedraw) {
     drawBatteryIcon(208, 14, voltCol);
   }
 
-  // 4. Центральна зона: якщо відкриті двері -> малюємо машинку; якщо закриті -> швидкість
+  // 4. Центральна зона: якщо відкриті двері -> малюємо бежеву машинку; якщо закриті -> швидкість
   if (forceRedraw || doorMask != prevDoorMask) {
     bool wasOpen = (prevDoorMask != 0);
     bool isOpen = (doorMask != 0);
@@ -401,7 +400,6 @@ void updateValues(bool forceRedraw) {
       drawCarDoors(doorMask);
     } else {
       if (wasOpen) {
-        // Стираємо машинку та повертаємо підпис km/h і швидкість
         tft.fillRect(20, 56, 200, 158, COL_BG);
         tft.setTextDatum(MC_DATUM);
         tft.setFreeFont(&FreeSansBold9pt7b);
@@ -409,7 +407,7 @@ void updateValues(bool forceRedraw) {
         tft.drawString("km/h", 120, 196);
         tft.setTextDatum(TL_DATUM);
       }
-      prevSpeed = -999; // Примусово вивести швидкість
+      prevSpeed = -999;
     }
   }
 
@@ -503,4 +501,3 @@ void loop() {
     updateValues(false);
   }
 }
-
