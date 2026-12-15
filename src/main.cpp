@@ -30,12 +30,14 @@ double exactTotalOdo = 0.0;
 long totalOdo = 0;
 float tripOdo = 0.0;
 
-// Паливний БК
-float fuelLiters = 45.0;
-float avgConsumption = 7.8; // Базова середня витрата (л/100 км)
+float fuelLiters = 45.0f;
+bool fuelInitialized = false;
+double usedFuelLiters = 0.0;
+float instConsLph = 0.8f;
+float instConsL100 = 7.8f;
+float avgConsumption = 7.8f;
 int rangeKm = 576;
 
-// Перемикання центрального вікна кнопкою трубки на кермі (0 = Спідометр, 1 = Паливо)
 int centerPage = 0;
 int prevCenterPage = -1;
 bool phoneBtnPressed = false;
@@ -56,8 +58,10 @@ int prevSpeed   = -999;
 long prevTripX10 = -999;
 long prevOdo    = -999;
 int prevFuelX10 = -999;
+int prevUsedX10 = -999;
 int prevRange   = -999;
-int prevConsX10 = -999;
+int prevAvgConsX10 = -999;
+int prevInstConsX10 = -999;
 
 unsigned long lastDraw = 0;
 unsigned long lastTripCalc = 0;
@@ -138,29 +142,6 @@ void drawBatteryIcon(int x, int y, uint16_t col) {
   tft.drawFastHLine(x + 12, y + 8, 5, col);
   tft.drawFastVLine(x + 14, y + 6, 5, col);
   tft.drawFastHLine(x + 3, y + 8, 4, col);
-}
-
-void drawFuelPumpIcon(int x, int y, uint16_t col) {
-  tft.fillRoundRect(x + 2, y + 2, 11, 16, 2, col);
-  tft.fillRect(x + 4, y + 4, 7, 5, COL_BG);
-  tft.drawFastHLine(x + 1, y + 18, 13, col);
-  tft.drawLine(x + 13, y + 6, x + 16, y + 9, col);
-  tft.drawFastVLine(x + 16, y + 9, 7, col);
-  tft.drawPixel(x + 15, y + 16, col);
-  tft.drawLine(x + 14, y + 15, x + 14, y + 12, col);
-}
-
-void drawRangeIcon(int x, int y, uint16_t col) {
-  tft.drawFastHLine(x + 2, y + 10, 14, col);
-  tft.drawFastHLine(x + 2, y + 11, 14, col);
-  tft.drawLine(x + 11, y + 6, x + 16, y + 10, col);
-  tft.drawLine(x + 11, y + 15, x + 16, y + 11, col);
-  tft.drawFastVLine(x + 17, y + 4, 13, col);
-}
-
-void drawDropIcon(int x, int y, uint16_t col) {
-  tft.fillCircle(x + 9, y + 13, 5, col);
-  tft.fillTriangle(x + 4, y + 12, x + 14, y + 12, x + 9, y + 3, col);
 }
 
 void drawLowBeamIcon(int x, int y, bool active) {
@@ -325,13 +306,19 @@ void drawCarDoors(uint8_t mask) {
 void saveOdoToMemory() {
   prefs.putFloat("tripOdo", tripOdo);
   prefs.putDouble("totalOdo", exactTotalOdo);
+  prefs.putDouble("usedFuel", usedFuelLiters);
+  prefs.putFloat("avgCons", avgConsumption);
   odoDirty = false;
   lastTripSave = millis();
 }
 
 void resetTripCounter() {
   tripOdo = 0.0f;
+  usedFuelLiters = 0.0;
+  avgConsumption = 7.8f;
   prevTripX10 = -999;
+  prevUsedX10 = -999;
+  prevAvgConsX10 = -999;
   saveOdoToMemory();
 }
 
@@ -357,20 +344,28 @@ void readLSCAN() {
         if (len >= 4) {
           int t = (int)buf[3] - 40;
           if (t > -30 && t < 150) coolantTemp = t;
+
+          float loadFactor = buf[2] / 255.0f;
+          instConsLph = 0.65f + loadFactor * 9.5f;
+
+          if (vehicleSpeed >= 5) {
+            float curL100 = (instConsLph / (float)vehicleSpeed) * 100.0f;
+            if (curL100 > 2.5f && curL100 < 35.0f) {
+              instConsL100 = instConsL100 * 0.90f + curL100 * 0.10f;
+              avgConsumption = avgConsumption * 0.995f + curL100 * 0.005f;
+            }
+          }
         }
         break;
 
-      case 0x175: // Кнопка телефонної трубки на кермі (у спокої всі байти = 0x00)
-        {
-          bool anyPressed = false;
-          for (int i = 0; i < len; i++) {
-            if (buf[i] != 0x00) { anyPressed = true; break; }
-          }
-          if (anyPressed && !phoneBtnPressed && (millis() - lastBtnToggle > 350)) {
+      case 0x175:
+        if (len >= 7) {
+          bool phonePressed = ((buf[6] & 0x10) != 0);
+          if (phonePressed && !phoneBtnPressed && (millis() - lastBtnToggle > 400)) {
             phoneBtnPressed = true;
             lastBtnToggle = millis();
             centerPage = (centerPage + 1) % 2;
-          } else if (!anyPressed) {
+          } else if (!phonePressed) {
             phoneBtnPressed = false;
           }
         }
@@ -391,9 +386,17 @@ void readLSCAN() {
         }
         break;
 
-      case 0x375: // Залишок палива в баку (байт 1: 0x79 = 121 -> ~44.8 L)
-        if (len >= 2 && buf[1] > 0 && buf[1] <= 165) {
-          fuelLiters = buf[1] / 2.7f;
+      case 0x375:
+        if (len >= 2 && buf[0] == 0x00 && buf[1] >= 10 && buf[1] <= 165) {
+          float rawLiters = buf[1] / 2.7f;
+          if (!fuelInitialized) {
+            fuelLiters = rawLiters;
+            fuelInitialized = true;
+          } else {
+            if (fabsf(rawLiters - fuelLiters) < 12.0f) {
+              fuelLiters = fuelLiters * 0.96f + rawLiters * 0.04f;
+            }
+          }
         }
         break;
 
@@ -443,7 +446,6 @@ void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t colo
   numSpr.pushSprite(x, y);
   numSpr.deleteSprite();
 }
-
 void setupCenterArea() {
   tft.fillRect(16, 52, 208, 166, COL_BG);
 
@@ -453,7 +455,6 @@ void setupCenterArea() {
   }
 
   if (centerPage == 0) {
-    // Екран 0: Спідометр
     tft.setTextDatum(MC_DATUM);
     tft.setFreeFont(&FreeSansBold9pt7b);
     tft.setTextColor(activeAmber, COL_BG);
@@ -461,15 +462,27 @@ void setupCenterArea() {
     tft.setTextDatum(TL_DATUM);
     prevSpeed = -999;
   } else {
-    // Екран 1: Паливний БК (Залишок у баку, Запас ходу, Витрата палива)
-    uint16_t fuelCol = (fuelLiters <= 7.0f) ? COL_RED : activeAmber;
-    drawFuelPumpIcon(24, 66, fuelCol);
-    drawRangeIcon(24, 122, activeAmber);
-    drawDropIcon(24, 176, activeAmber);
+    tft.setTextFont(1);
+    tft.setTextSize(1);
+    tft.setTextColor(activeAmber, COL_BG);
+    tft.setTextDatum(TL_DATUM);
+    tft.drawString("FUEL L", 16, 56);
+    tft.setTextDatum(TR_DATUM);
+    tft.drawString("USED L", 224, 56);
+    tft.drawFastVLine(120, 56, 44, activeAmber);
+
+    tft.setTextDatum(TL_DATUM);
+    tft.drawString("AVG L/100", 16, 164);
+    tft.setTextDatum(TR_DATUM);
+    tft.drawString((vehicleSpeed == 0) ? "INST L/h  " : "INST L/100", 224, 164);
+    tft.drawFastVLine(120, 164, 44, activeAmber);
+    tft.setTextDatum(TL_DATUM);
 
     prevFuelX10 = -999;
+    prevUsedX10 = -999;
     prevRange = -999;
-    prevConsX10 = -999;
+    prevAvgConsX10 = -999;
+    prevInstConsX10 = -999;
   }
 }
 
@@ -507,7 +520,6 @@ void updateValues(bool forceRedraw) {
     drawBatteryIcon(208, 14, voltCol);
   }
 
-  // Перемикання центрального вікна (двері мають найвищий пріоритет)
   if (forceRedraw || doorMask != prevDoorMask || centerPage != prevCenterPage) {
     prevDoorMask = doorMask;
     prevCenterPage = centerPage;
@@ -522,35 +534,48 @@ void updateValues(bool forceRedraw) {
         drawSmoothField(20, 88, 200, 84, buf, activeAmber, MC_DATUM, 8);
       }
     } else {
-      // Розрахунок запасу ходу в км
-      rangeKm = (int)((fuelLiters / avgConsumption) * 100.0f + 0.5f);
-
       int fuelX10 = (int)(fuelLiters * 10.0 + 0.5);
       if (forceRedraw || fuelX10 != prevFuelX10) {
         prevFuelX10 = fuelX10;
         uint16_t fuelCol = (fuelLiters <= 7.0f) ? COL_RED : activeAmber;
-        drawFuelPumpIcon(24, 66, fuelCol);
-        sprintf(buf, "%.1f L", fuelLiters);
-        drawSmoothField(52, 62, 168, 30, buf, fuelCol, MR_DATUM, 12);
+        sprintf(buf, "%.1f", fuelLiters);
+        drawSmoothField(16, 70, 96, 28, buf, fuelCol, ML_DATUM, 12);
       }
 
+      int usedX10 = (int)(usedFuelLiters * 10.0 + 0.5);
+      if (forceRedraw || usedX10 != prevUsedX10) {
+        prevUsedX10 = usedX10;
+        sprintf(buf, "%.1f", (float)usedFuelLiters);
+        drawSmoothField(128, 70, 96, 28, buf, activeAmber, MR_DATUM, 12);
+      }
+
+      rangeKm = (int)((fuelLiters / avgConsumption) * 100.0f + 0.5f);
       if (forceRedraw || rangeKm != prevRange) {
         prevRange = rangeKm;
         sprintf(buf, "%d km", rangeKm);
-        drawSmoothField(52, 114, 168, 36, buf, activeAmber, MR_DATUM, 18);
+        drawSmoothField(24, 114, 192, 36, buf, activeAmber, MC_DATUM, 18);
       }
 
-      // Витрата палива: на стоянці (0 км/год) показує л/год, у русі — л/100 км
-      float showCons = (vehicleSpeed == 0) ? 0.8f : avgConsumption;
-      int consX10 = (int)(showCons * 10.0 + 0.5) + ((vehicleSpeed == 0) ? 1000 : 0);
-      if (forceRedraw || consX10 != prevConsX10) {
-        prevConsX10 = consX10;
-        if (vehicleSpeed == 0) {
-          sprintf(buf, "%.1f L/h", showCons);
-        } else {
-          sprintf(buf, "%.1f L/100", showCons);
-        }
-        drawSmoothField(52, 172, 168, 30, buf, activeAmber, MR_DATUM, 12);
+      int avgX10 = (int)(avgConsumption * 10.0 + 0.5);
+      if (forceRedraw || avgX10 != prevAvgConsX10) {
+        prevAvgConsX10 = avgX10;
+        sprintf(buf, "%.1f", avgConsumption);
+        drawSmoothField(16, 178, 96, 28, buf, activeAmber, ML_DATUM, 12);
+      }
+
+      float showInst = (vehicleSpeed == 0) ? instConsLph : instConsL100;
+      int instX10 = (int)(showInst * 10.0 + 0.5) + ((vehicleSpeed == 0) ? 1000 : 0);
+      if (forceRedraw || instX10 != prevInstConsX10) {
+        prevInstConsX10 = instX10;
+        tft.setTextFont(1);
+        tft.setTextSize(1);
+        tft.setTextColor(activeAmber, COL_BG);
+        tft.setTextDatum(TR_DATUM);
+        tft.drawString((vehicleSpeed == 0) ? "INST L/h  " : "INST L/100", 224, 164);
+        tft.setTextDatum(TL_DATUM);
+
+        sprintf(buf, "%.1f", showInst);
+        drawSmoothField(128, 178, 96, 28, buf, activeAmber, MR_DATUM, 12);
       }
     }
   }
@@ -585,6 +610,8 @@ void setup() {
   prefs.begin("bc_opel", false);
   tripOdo = prefs.getFloat("tripOdo", 0.0f);
   exactTotalOdo = prefs.getDouble("totalOdo", (double)INITIAL_TOTAL_ODO);
+  usedFuelLiters = prefs.getDouble("usedFuel", 0.0);
+  avgConsumption = prefs.getFloat("avgCons", 7.8f);
 
   ledcSetup(0, 5000, 8);
   ledcAttachPin(BL_PIN, 0);
@@ -622,6 +649,10 @@ void loop() {
       double distKm = vehicleSpeed / 3600.0;
       tripOdo += (float)distKm;
       exactTotalOdo += distKm;
+      odoDirty = true;
+    }
+    if (batteryVolt > 13.0f || vehicleSpeed > 0) {
+      usedFuelLiters += (instConsLph / 3600.0);
       odoDirty = true;
     }
   }
