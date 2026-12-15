@@ -11,7 +11,7 @@ Preferences prefs;
 
 // Піни підключення
 const int MCP_CS_PIN = 5;
-const int BL_PIN = 32;        // Провід BL дисплея -> припаяти на GPIO 32 (D32)
+const int BL_PIN = 32;        // Провід BL дисплея -> GPIO 32 (D32)
 const int RESET_BTN_PIN = 26;
 
 // Вбудований HS-CAN (WCMCU-230: CTX -> 21, CRX -> 22)
@@ -22,13 +22,12 @@ MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 bool hsCanReady = false;
 
-const long INITIAL_TOTAL_ODO = 357537;
+const long INITIAL_TOTAL_ODO = 357700;
 
 #define COL_BG         0x0000
 #define COL_AMBER_DAY  0xD260
 #define COL_AMBER_NITE 0x7920
 #define COL_RED        0xF800
-#define COL_GREEN      0x07E0
 
 int coolantTemp = 0;
 float batteryVolt = 0.0;
@@ -84,24 +83,39 @@ uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
 
-void drawOpelSplash() {
-  tft.fillScreen(COL_BG);
+// Малювання золотистого 3D-значка OPEL та напису ZAFIRA із заданою яскравістю (0.0 .. 1.0)
+void renderGoldOpelFrame(float bright) {
+  if (bright < 0.0f) bright = 0.0f;
+  if (bright > 1.0f) bright = 1.0f;
+
   int cx = 120;
-  int cy = 158;
+  int cy = 136; // Трохи вище центру, щоб під емблемою гармонійно розмістився напис ZAFIRA
 
-  for (int r = 58; r >= 54; r--) {
-    uint8_t val = (58 - r) * 28;
-    tft.drawCircle(cx, cy, r, rgb565(val, (uint8_t)(val * 0.75f), 0));
+  // М'який золотий ореол навколо кільця
+  for (int r = 61; r >= 54; r--) {
+    float glow = ((61 - r) / 8.0f) * 0.45f * bright;
+    uint8_t gr = (uint8_t)(255.0f * glow);
+    uint8_t gg = (uint8_t)(185.0f * glow);
+    uint8_t gb = (uint8_t)(25.0f * glow);
+    tft.drawCircle(cx, cy, r, rgb565(gr, gg, gb));
   }
 
-  tft.drawCircle(cx, cy, 53, rgb565(90, 95, 105));
-  tft.drawCircle(cx, cy, 52, rgb565(200, 205, 215));
+  // Палітра благородного 3D-золота
+  uint16_t gDark   = rgb565((uint8_t)(120 * bright), (uint8_t)(82 * bright),  (uint8_t)(10 * bright));
+  uint16_t gMid    = rgb565((uint8_t)(212 * bright), (uint8_t)(158 * bright), (uint8_t)(32 * bright));
+  uint16_t gBright = rgb565((uint8_t)(255 * bright), (uint8_t)(215 * bright), (uint8_t)(75 * bright));
+  uint16_t gSpec   = rgb565((uint8_t)(255 * bright), (uint8_t)(242 * bright), (uint8_t)(155 * bright));
+
+  // Кільце емблеми
+  tft.drawCircle(cx, cy, 53, gDark);
+  tft.drawCircle(cx, cy, 52, gMid);
   for (int r = 46; r <= 51; r++) {
-    tft.drawCircle(cx, cy, r, rgb565(245, 248, 255));
+    tft.drawCircle(cx, cy, r, (r == 49 || r == 50) ? gSpec : gBright);
   }
-  tft.drawCircle(cx, cy, 45, rgb565(165, 170, 180));
-  tft.drawCircle(cx, cy, 44, rgb565(75, 80, 90));
+  tft.drawCircle(cx, cy, 45, gMid);
+  tft.drawCircle(cx, cy, 44, gDark);
 
+  // Тиснений напис OPEL у верхній дузі кільця
   tft.setTextDatum(MC_DATUM);
   tft.setTextFont(1);
   tft.setTextSize(1);
@@ -110,30 +124,79 @@ void drawOpelSplash() {
   tft.drawChar('P', cx - 7,  cy - 49);
   tft.drawChar('E', cx + 7,  cy - 49);
   tft.drawChar('L', cx + 21, cy - 44);
-  tft.setTextDatum(TL_DATUM);
 
+  // Чорні вирізи під золоту блискавку
   tft.fillTriangle(cx - 76, cy - 5, cx + 24, cy - 12, cx - 10, cy + 2, COL_BG);
   tft.fillTriangle(cx + 76, cy + 5, cx - 24, cy + 12, cx + 10, cy - 2, COL_BG);
 
-  uint16_t cLight = rgb565(255, 255, 255);
-  uint16_t cMid   = rgb565(185, 192, 202);
-  uint16_t cDark  = rgb565(85, 92, 105);
+  // Об'ємна золота блискавка зі світлотінню граней
+  tft.fillTriangle(cx - 72, cy - 4, cx + 20, cy - 10, cx + 10, cy - 4, gSpec);
+  tft.fillTriangle(cx - 72, cy - 4, cx + 10, cy - 4, cx - 12, cy + 1, gDark);
 
-  tft.fillTriangle(cx - 72, cy - 4, cx + 20, cy - 10, cx + 10, cy - 4, cLight);
-  tft.fillTriangle(cx - 72, cy - 4, cx + 10, cy - 4, cx - 12, cy + 1, cDark);
+  tft.fillTriangle(cx + 20, cy - 10, cx + 10, cy - 4, cx - 20, cy + 10, gMid);
+  tft.fillTriangle(cx + 10, cy - 4, cx - 10, cy + 4, cx - 20, cy + 10, gBright);
 
-  tft.fillTriangle(cx + 20, cy - 10, cx + 10, cy - 4, cx - 20, cy + 10, cMid);
-  tft.fillTriangle(cx + 10, cy - 4, cx - 10, cy + 4, cx - 20, cy + 10, cLight);
+  tft.fillTriangle(cx - 10, cy + 4, cx + 12, cy - 1, cx + 72, cy + 4, gSpec);
+  tft.fillTriangle(cx - 20, cy + 10, cx - 10, cy + 4, cx + 72, cy + 4, gDark);
 
-  tft.fillTriangle(cx - 10, cy + 4, cx + 12, cy - 1, cx + 72, cy + 4, cLight);
-  tft.fillTriangle(cx - 20, cy + 10, cx - 10, cy + 4, cx + 72, cy + 4, cDark);
+  tft.drawLine(cx - 72, cy - 4, cx + 20, cy - 10, gSpec);
+  tft.drawLine(cx + 20, cy - 10, cx + 10, cy - 4, gSpec);
+  tft.drawLine(cx - 20, cy + 10, cx + 72, cy + 4, gMid);
+  tft.drawLine(cx - 72, cy - 4, cx - 12, cy + 1, gMid);
 
-  tft.drawLine(cx - 72, cy - 4, cx + 20, cy - 10, cLight);
-  tft.drawLine(cx + 20, cy - 10, cx + 10, cy - 4, cLight);
-  tft.drawLine(cx - 20, cy + 10, cx + 72, cy + 4, cMid);
-  tft.drawLine(cx - 72, cy - 4, cx - 12, cy + 1, cMid);
+  // Золотий напис ZAFIRA під емблемою з легкою тінню для 3D-об'єму
+  tft.setFreeFont(&FreeSansBold12pt7b);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(gDark, COL_BG);
+  tft.drawString("Z A F I R A", cx + 1, cy + 84);
+  tft.setTextColor(gBright);
+  tft.drawString("Z A F I R A", cx, cy + 83);
+  tft.setTextDatum(TL_DATUM);
+}
 
-  delay(2000);
+// --- АНІМАЦІЯ ЗОЛОТОГО ЛОГОТИПА OPEL ZAFIRA З СЕРЦЕБИТТЯМ ТА РОЗЧИНЕННЯМ ---
+void drawOpelSplash() {
+  tft.fillScreen(COL_BG);
+  ledcWrite(0, 0);
+
+  // 1. Плавна поява з чорного фону
+  for (int step = 0; step <= 25; step++) {
+    float k = (float)step / 25.0f;
+    float ease = k * k;
+    renderGoldOpelFrame(0.82f * ease);
+    ledcWrite(0, (int)(220.0f * ease));
+    delay(24);
+  }
+
+  // 2. Ефект «серцебиття» (2 пульсуючі удари: тук-тук)
+  for (int beat = 0; beat < 2; beat++) {
+    for (int i = 1; i <= 6; i++) {
+      float p = 0.82f + 0.18f * ((float)i / 6.0f);
+      renderGoldOpelFrame(p);
+      ledcWrite(0, 220 + i * 5);
+      delay(16);
+    }
+    for (int i = 6; i >= 0; i--) {
+      float p = 0.80f + 0.20f * ((float)i / 6.0f);
+      renderGoldOpelFrame(p);
+      ledcWrite(0, 210 + i * 7);
+      delay(22);
+    }
+    delay(beat == 0 ? 110 : 260);
+  }
+
+  // 3. Плавне розчинення в чорному фоні
+  for (int step = 28; step >= 0; step--) {
+    float k = (float)step / 28.0f;
+    float fade = k * k;
+    renderGoldOpelFrame(0.82f * fade);
+    ledcWrite(0, (int)(220.0f * fade));
+    delay(24);
+  }
+
+  tft.fillScreen(COL_BG);
+  delay(80);
+  ledcWrite(0, 255);
 }
 void drawThermometerIcon(int x, int y, uint16_t col) {
   tft.drawRoundRect(x + 3, y, 5, 13, 2, col);
@@ -153,13 +216,14 @@ void drawBatteryIcon(int x, int y, uint16_t col) {
   tft.drawFastHLine(x + 3, y + 8, 4, col);
 }
 
+// --- М'ЯКА, ПРИГЛУШЕНА ЗЕЛЕНА ІКОНКА БЛИЖНЬОГО СВІТЛА (НЕ СЛІПИТЬ У ТЕМРЯВІ) ---
 void drawLowBeamIcon(int x, int y, bool active) {
   tft.fillRect(x - 2, y - 1, 34, 24, COL_BG);
   if (!active) return;
 
-  uint16_t cGlow  = rgb565(0, 95, 25);
-  uint16_t cMain  = rgb565(0, 235, 65);
-  uint16_t cLight = rgb565(150, 255, 175);
+  uint16_t cGlow  = rgb565(0, 48, 16);   // Дуже м'який темний ореол
+  uint16_t cMain  = rgb565(0, 138, 45);  // Спокійний приглушений зелений
+  uint16_t cLight = rgb565(55, 175, 85); // Делікатний блік лінзи
 
   tft.fillCircle(x + 19, y + 11, 9, cGlow);
   tft.fillCircle(x + 19, y + 11, 8, cMain);
@@ -199,6 +263,7 @@ void drawGradientLine(int yBase) {
   }
 }
 
+// --- 3D-РЕНДЕРИНГ OPEL ZAFIRA B У РІДНОМУ СІРО-БЛАКИТНОМУ МЕТАЛІКУ (ТОЧНО ПО ФОТО) ---
 void drawCarDoors(uint8_t mask) {
   tft.fillRect(16, 52, 208, 166, COL_BG);
 
@@ -222,53 +287,67 @@ void drawCarDoors(uint8_t mask) {
 
     for (int dx = -wInt; dx <= wInt; dx++) {
       float nx = (wInt > 0) ? ((float)abs(dx) / halfW) : 0.0f;
-      float shade = 1.0f - 0.42f * nx * nx;
-      uint8_t r = (uint8_t)(235.0f * shade);
-      uint8_t g = (uint8_t)(192.0f * shade);
-      uint8_t b = (uint8_t)(82.0f * shade);
+      float shade = 1.0f - 0.40f * nx * nx;
 
-      if (dy >= 1 && dy <= 3 && abs(dx) <= 13) { r = 248; g = 242; b = 215; }
-      if (dy >= 1 && dy <= 4 && abs(dx) <= 2)  { r = 255; g = 250; b = 230; }
-      if (dy >= 5 && dy <= 18 && nx > 0.66f && nx < 0.94f) { r = 255; g = 252; b = 238; }
+      // Оригінальний сталевий сіро-блакитний металік Zafira B з фото
+      uint8_t r = (uint8_t)(162.0f * shade);
+      uint8_t g = (uint8_t)(172.0f * shade);
+      uint8_t b = (uint8_t)(184.0f * shade);
 
+      // Хромована решітка радіатора з емблемою на носі
+      if (dy >= 1 && dy <= 3 && abs(dx) <= 13) { r = 225; g = 230; b = 235; }
+      if (dy >= 1 && dy <= 4 && abs(dx) <= 2)  { r = 245; g = 248; b = 252; }
+
+      // Білі передні фари по кутах
+      if (dy >= 5 && dy <= 18 && nx > 0.66f && nx < 0.94f) { r = 242; g = 245; b = 250; }
+
+      // Панорамне чорне лобове скло з двірниками
       float glassTopY = 29.0f + 4.5f * (nx * nx * 2.2f);
       float glassBotY = 56.0f - 2.0f * (nx * nx * 2.0f);
       float glassHalfW = 21.5f - (dy - 29) * 0.09f;
       if (dy >= (int)glassTopY && dy <= (int)glassBotY && abs(dx) <= (int)glassHalfW) {
-        r = 16; g = 15; b = 13;
-        if (dy >= 31 && dy <= 33 && abs(dx) <= 14) { r = 48; g = 44; b = 36; }
+        r = 14; g = 16; b = 20;
+        if (dy >= 31 && dy <= 33 && abs(dx) <= 14) { r = 42; g = 46; b = 52; }
       }
 
+      // Світліший сріблясто-сірий дах Zafira з темними жолобами по краях
       float roofHalfW = 19.0f - ((float)(dy - 56) / 75.0f) * 3.5f;
       if (dy >= 56 && dy <= 131 && abs(dx) <= (int)roofHalfW) {
-        if (abs(dx) >= (int)roofHalfW - 1) { r = 115; g = 92; b = 38; }
-        else { r = 238; g = 198; b = 94; }
+        if (abs(dx) >= (int)roofHalfW - 1) { r = 82; g = 92; b = 104; }
+        else { r = 172; g = 180; b = 190; }
       }
 
+      // Бокові чорні вікна (3 секції з кожного боку)
       if (dy >= 45 && dy <= 131 && abs(dx) >= (int)(roofHalfW + 1) && abs(dx) <= (int)(halfW - 2)) {
         if (!((dy >= 76 && dy <= 78) || (dy >= 107 && dy <= 109))) {
-          r = 18; g = 17; b = 15;
+          r = 14; g = 16; b = 20;
         }
       }
 
+      // Центральний червоний стоп-сигнал та заднє чорне скло
       if (dy >= 132 && dy <= 133 && abs(dx) <= 6) { r = 230; g = 25; b = 25; }
       float rearGlassW = 16.0f + (dy - 134) * 0.45f;
-      if (dy >= 134 && dy <= 143 && abs(dx) <= (int)rearGlassW) { r = 16; g = 15; b = 13; }
+      if (dy >= 134 && dy <= 143 && abs(dx) <= (int)rearGlassW) { r = 14; g = 16; b = 20; }
+
+      // Задні червоні ліхтарі по кутах корми
       if (dy >= 138 && dy <= 145 && nx > 0.72f) { r = 215; g = 22; b = 22; }
 
       tft.drawPixel(cx + dx, y, rgb565(r, g, b));
     }
   }
 
-  tft.drawFastVLine(cx, y0 + 126, 5, rgb565(20, 18, 16));
+  // Плавничок антени на даху
+  tft.drawFastVLine(cx, y0 + 126, 5, rgb565(16, 18, 22));
 
-  uint16_t cMir = rgb565(195, 156, 68);
-  uint16_t cMirD = rgb565(120, 94, 36);
+  // Бокові дзеркала на ніжках у сіро-блакитному кольорі кузова
+  uint16_t cMir  = rgb565(132, 142, 154);
+  uint16_t cMirD = rgb565(82, 92, 104);
   tft.drawLine(cx - 26, y0 + 42, cx - 32, y0 + 43, cMirD);
   tft.fillTriangle(cx - 30, y0 + 42, cx - 38, y0 + 44, cx - 37, y0 + 46, cMir);
   tft.drawLine(cx + 26, y0 + 42, cx + 32, y0 + 43, cMirD);
   tft.fillTriangle(cx + 30, y0 + 42, cx + 38, y0 + 44, cx + 37, y0 + 46, cMir);
 
+  // Відкриті двері та багажник (яскраво-червоні)
   bool dFL = (mask & 0x40);
   bool dRL = (mask & 0x20);
   bool dFR = (mask & 0x10);
@@ -668,7 +747,6 @@ void applyBrightnessMode() {
 }
 
 void setup() {
-  // Миттєво гасимо підсвітку GPIO 32 до ініціалізації дисплея (захист від білого екрана)
   pinMode(BL_PIN, OUTPUT);
   digitalWrite(BL_PIN, LOW);
 
@@ -690,7 +768,6 @@ void setup() {
   tft.fillScreen(COL_BG);
   delay(80);
 
-  ledcWrite(0, 255);
   drawOpelSplash();
 
   drawStaticLayout();
