@@ -175,77 +175,120 @@ void drawGradientLine(int yBase) {
   }
 }
 
-// --- ПЛАВНИЙ 3D-СИЛУЕТ OPEL ZAFIRA B У ТЕПЛОМУ ЖОВТО-КРЕМОВОМУ КОЛЬОРІ ---
+// --- ПОПІКСЕЛЬНИЙ 3D-РЕНДЕРИНГ OPEL ZAFIRA B ТОЧНО ПО КАРТИНЦІ З ФОТО ---
 void drawCarDoors(uint8_t mask) {
   tft.fillRect(16, 52, 208, 166, COL_BG);
 
   int cx = 120;
+  int y0 = 56; // Верхня точка носа (висота моделі 148 px: y = 56..204)
 
-  // Тепла жовто-кремова палітра (без сірого відтінку)
-  uint16_t cBodyDark  = rgb565(135, 105, 42);  // Темний золотисто-кремовий борт
-  uint16_t cBodyMid   = rgb565(185, 148, 65);  // Основний теплий кремово-жовтий кузов
-  uint16_t cRoofLight = rgb565(228, 188, 92);  // Світлий золотисто-кремовий дах та капот
-  uint16_t cChrome    = rgb565(250, 240, 205); // Теплий хром решітки
-  uint16_t cHeadlight = rgb565(255, 250, 225); // Передні фари
-  uint16_t cGlass     = rgb565(16, 15, 14);    // Глибоке чорне тоноване скло
-  uint16_t cWiper     = rgb565(65, 55, 35);    // Двірники
-  uint16_t cStop      = rgb565(220, 25, 25);   // Стоп-сигнал та ліхтарі
+  // Попіксельна генерація плавного 3D-кузова Zafira B (як на фото, у насиченому жовто-кремовому тоні)
+  for (int dy = 0; dy <= 148; dy++) {
+    float t = (float)dy / 148.0f; // 0.0 (ніс) .. 1.0 (корма)
+    float halfW = 0.0f;
 
-  // 1. Плавний обтічний кузов Zafira (заокруглений ніс, плавні крила, м'яка корма)
-  // Обтічний ніс (півколо зверху)
-  tft.fillCircle(cx, 84, 28, cBodyDark);
-  tft.fillCircle(cx, 84, 25, cBodyMid);
+    // Профіль ширини кузова Zafira B з фото:
+    if (dy < 26) {
+      // Плавна параболічна дуга носа та крил
+      float u = (float)dy / 26.0f;
+      halfW = 26.5f * sqrtf(1.0f - (1.0f - u) * (1.0f - u) * 0.85f);
+    } else if (dy <= 132) {
+      // Основна частина кузова (26.5 -> 27.5 px)
+      halfW = 26.5f + 1.0f * ((float)(dy - 26) / 106.0f);
+    } else {
+      // Плавне заокруглення заднього бампера
+      float u = (float)(dy - 132) / 16.0f;
+      halfW = 27.5f * sqrtf(fmaxf(0.0f, 1.0f - u * u * 0.78f));
+    }
 
-  // Плавний корпус від передніх крил до заднього бампера
-  tft.fillRoundRect(cx - 28, 76, 56, 126, 20, cBodyDark);
-  tft.fillRoundRect(cx - 25, 78, 50, 122, 17, cBodyMid);
+    int wInt = (int)(halfW + 0.5f);
+    int y = y0 + dy;
 
-  // 2. Хромована решітка радіатора з емблемою та округлі фари
-  tft.drawFastHLine(cx - 12, 57, 24, cChrome);
-  tft.drawFastHLine(cx - 10, 58, 20, cChrome);
-  tft.fillCircle(cx, 58, 2, cChrome);
+    for (int dx = -wInt; dx <= wInt; dx++) {
+      float nx = (wInt > 0) ? ((float)abs(dx) / halfW) : 0.0f; // 0.0 в центрі -> 1.0 на краю борту
 
-  // Обтічні передні фари по краях
-  tft.fillRoundRect(cx - 25, 62, 8, 11, 4, cHeadlight);
-  tft.fillRoundRect(cx + 17, 62, 8, 11, 4, cHeadlight);
+      // Базовий жовто-кремовий 3D-шейдинг (світліший центр даху/капота і темніші заокруглені борти)
+      float shade = 1.0f - 0.42f * nx * nx;
+      uint8_t r = (uint8_t)(235.0f * shade);
+      uint8_t g = (uint8_t)(192.0f * shade);
+      uint8_t b = (uint8_t)(82.0f * shade);
 
-  // 3. Плавний капот (заокруглений контур у колір даху)
-  tft.fillRoundRect(cx - 19, 61, 38, 30, 12, cRoofLight);
-  tft.drawFastVLine(cx, 62, 22, rgb565(245, 210, 115));
+      // 1. Хромована решітка радіатора на носі (dy = 1..4)
+      if (dy >= 1 && dy <= 3 && abs(dx) <= 13) {
+        r = 248; g = 242; b = 215;
+      }
+      if (dy >= 1 && dy <= 4 && abs(dx) <= 2) {
+        r = 255; g = 250; b = 230; // Емблема Opel
+      }
 
-  // 4. Панорамне чорне лобове скло з плавною дугою
-  tft.fillRoundRect(cx - 21, 86, 42, 28, 10, cGlass);
-  // Перекриваємо нижню частину скла заокругленим переднім краєм даху
-  tft.fillRoundRect(cx - 18, 110, 36, 76, 9, cRoofLight);
-  tft.drawRoundRect(cx - 18, 110, 36, 76, 9, cBodyDark);
+      // 2. Передні фари по кутах носа (dy = 5..18, nx > 0.65)
+      if (dy >= 5 && dy <= 18 && nx > 0.66f && nx < 0.94f) {
+        r = 255; g = 252; b = 238;
+      }
 
-  // Двірники на лобовому склі
-  tft.drawLine(cx - 14, 89, cx - 2, 87, cWiper);
-  tft.drawLine(cx + 1, 89, cx + 14, 87, cWiper);
+      // 3. Велике чорне панорамне лобове скло (dy = 29..56)
+      float glassTopY = 29.0f + 4.5f * (nx * nx * 2.2f);
+      float glassBotY = 56.0f - 2.0f * (nx * nx * 2.0f);
+      float glassHalfW = 21.5f - (dy - 29) * 0.09f;
+      if (dy >= (int)glassTopY && dy <= (int)glassBotY && abs(dx) <= (int)glassHalfW) {
+        // Глибоке чорне скло з легким відблиском
+        r = 16; g = 15; b = 13;
+        if (dy >= 31 && dy <= 33 && abs(dx) <= 14) {
+          r = 48; g = 44; b = 36; // Двірники біля низу скла
+        }
+      }
 
-  // 5. Плавні бокові чорні вікна (заокруглені вставки по бортах)
-  tft.fillRoundRect(cx - 24, 102, 5, 84, 2, cGlass);
-  tft.fillRoundRect(cx + 19, 102, 5, 84, 2, cGlass);
-  tft.fillRect(cx - 24, 134, 5, 2, cBodyDark); // Передня стійка
-  tft.fillRect(cx + 19, 134, 5, 2, cBodyDark);
-  tft.fillRect(cx - 24, 165, 5, 2, cBodyDark); // Задня стійка
-  tft.fillRect(cx + 19, 165, 5, 2, cBodyDark);
+      // 4. Світло-кремова панель даху Zafira (dy = 56..131, плавно звужується до корми)
+      float roofHalfW = 19.0f - ((float)(dy - 56) / 75.0f) * 3.5f;
+      if (dy >= 56 && dy <= 131 && abs(dx) <= (int)roofHalfW) {
+        // Тонкий темний жолоб по краю даху (як на фото)
+        if (abs(dx) >= (int)roofHalfW - 1) {
+          r = 115; g = 92; b = 38;
+        } else {
+          r = 238; g = 198; b = 94;
+        }
+      }
 
-  // 6. Заднє скло, спойлер, антена та задні ліхтарі
-  tft.drawFastVLine(cx, 181, 5, cGlass);
-  tft.fillRoundRect(cx - 6, 187, 12, 2, 1, cStop);
-  tft.fillRoundRect(cx - 19, 189, 38, 10, 4, cGlass);
+      // 5. Чорні бокові вікна вздовж бортів (dy = 45..131)
+      if (dy >= 45 && dy <= 131 && abs(dx) >= (int)(roofHalfW + 1) && abs(dx) <= (int)(halfW - 2)) {
+        // Стійки даху (B-pillar та C-pillar у колір кузова)
+        if ((dy >= 76 && dy <= 78) || (dy >= 107 && dy <= 109)) {
+          // Залишаємо колір кузова
+        } else {
+          r = 18; g = 17; b = 15;
+        }
+      }
 
-  tft.fillRoundRect(cx - 25, 194, 6, 6, 2, cStop);
-  tft.fillRoundRect(cx + 19, 194, 6, 6, 2, cStop);
+      // 6. Заднє чорне скло (dy = 134..143) та червоний стоп-сигнал (dy = 132..133)
+      if (dy >= 132 && dy <= 133 && abs(dx) <= 6) {
+        r = 230; g = 25; b = 25;
+      }
+      float rearGlassW = 16.0f + (dy - 134) * 0.45f;
+      if (dy >= 134 && dy <= 143 && abs(dx) <= (int)rearGlassW) {
+        r = 16; g = 15; b = 13;
+      }
 
-  // 7. Заокруглені бокові дзеркала на ніжках
-  tft.drawLine(cx - 26, 98, cx - 31, 99, cBodyDark);
-  tft.fillRoundRect(cx - 38, 97, 8, 5, 2, cBodyMid);
-  tft.drawLine(cx + 26, 98, cx + 31, 99, cBodyDark);
-  tft.fillRoundRect(cx + 30, 97, 8, 5, 2, cBodyMid);
+      // 7. Задні червоні ліхтарі по кутах корми (dy = 138..145)
+      if (dy >= 138 && dy <= 145 && nx > 0.72f) {
+        r = 215; g = 22; b = 22;
+      }
 
-  // 8. Відкриті двері та багажник (яскраво-червоні)
+      tft.drawPixel(cx + dx, y, rgb565(r, g, b));
+    }
+  }
+
+  // Плавничок антени на даху перед стоп-сигналом
+  tft.drawFastVLine(cx, y0 + 126, 5, rgb565(20, 18, 16));
+
+  // Витягнуті бокові дзеркала на ніжках (як на фото, y0 + 42)
+  uint16_t cMir = rgb565(195, 156, 68);
+  uint16_t cMirD = rgb565(120, 94, 36);
+  tft.drawLine(cx - 26, y0 + 42, cx - 32, y0 + 43, cMirD);
+  tft.fillTriangle(cx - 30, y0 + 42, cx - 38, y0 + 44, cx - 37, y0 + 46, cMir);
+  tft.drawLine(cx + 26, y0 + 42, cx + 32, y0 + 43, cMirD);
+  tft.fillTriangle(cx + 30, y0 + 42, cx + 38, y0 + 44, cx + 37, y0 + 46, cMir);
+
+  // 8. Відкриті двері та багажник (яскраво-червоні об'ємні стулки)
   bool dFL = (mask & 0x40);
   bool dRL = (mask & 0x20);
   bool dRR = (mask & 0x08) || (mask & 0x02) || (mask & 0x01);
@@ -253,42 +296,43 @@ void drawCarDoors(uint8_t mask) {
   bool dTrunk = (mask & 0x04);
 
   if (dFL) {
-    tft.fillRect(cx - 29, 104, 5, 32, COL_BG);
+    tft.fillRect(cx - 29, y0 + 48, 5, 30, COL_BG);
     for (int w = 0; w < 4; w++) {
-      tft.drawLine(cx - 27, 104 + w, cx - 60, 128 + w, COL_RED);
+      tft.drawLine(cx - 27, y0 + 48 + w, cx - 60, y0 + 72 + w, COL_RED);
     }
-    tft.drawLine(cx - 60, 128, cx - 60, 132, COL_RED);
+    tft.drawLine(cx - 60, y0 + 72, cx - 60, y0 + 76, COL_RED);
   }
   if (dFR) {
-    tft.fillRect(cx + 25, 104, 5, 32, COL_BG);
+    tft.fillRect(cx + 25, y0 + 48, 5, 30, COL_BG);
     for (int w = 0; w < 4; w++) {
-      tft.drawLine(cx + 27, 104 + w, cx + 60, 128 + w, COL_RED);
+      tft.drawLine(cx + 27, y0 + 48 + w, cx + 60, y0 + 72 + w, COL_RED);
     }
-    tft.drawLine(cx + 60, 128, cx + 60, 132, COL_RED);
+    tft.drawLine(cx + 60, y0 + 72, cx + 60, y0 + 76, COL_RED);
   }
   if (dRL) {
-    tft.fillRect(cx - 29, 138, 5, 30, COL_BG);
+    tft.fillRect(cx - 29, y0 + 80, 5, 29, COL_BG);
     for (int w = 0; w < 4; w++) {
-      tft.drawLine(cx - 27, 138 + w, cx - 58, 162 + w, COL_RED);
+      tft.drawLine(cx - 27, y0 + 80 + w, cx - 58, y0 + 104 + w, COL_RED);
     }
-    tft.drawLine(cx - 58, 162, cx - 58, 166, COL_RED);
+    tft.drawLine(cx - 58, y0 + 104, cx - 58, y0 + 108, COL_RED);
   }
   if (dRR) {
-    tft.fillRect(cx + 25, 138, 5, 30, COL_BG);
+    tft.fillRect(cx + 25, y0 + 80, 5, 29, COL_BG);
     for (int w = 0; w < 4; w++) {
-      tft.drawLine(cx + 27, 138 + w, cx + 58, 162 + w, COL_RED);
+      tft.drawLine(cx + 27, y0 + 80 + w, cx + 58, y0 + 104 + w, COL_RED);
     }
-    tft.drawLine(cx + 58, 162, cx + 58, 166, COL_RED);
+    tft.drawLine(cx + 58, y0 + 104, cx + 58, y0 + 108, COL_RED);
   }
   if (dTrunk) {
-    tft.fillRect(cx - 20, 200, 40, 5, COL_BG);
+    tft.fillRect(cx - 20, y0 + 144, 40, 5, COL_BG);
     for (int w = 0; w < 3; w++) {
-      tft.drawLine(cx - 18, 189 + w, cx - 23, 210 + w, COL_RED);
-      tft.drawLine(cx + 18, 189 + w, cx + 23, 210 + w, COL_RED);
-      tft.drawLine(cx - 23, 210 + w, cx + 23, 210 + w, COL_RED);
+      tft.drawLine(cx - 18, y0 + 133 + w, cx - 23, y0 + 154 + w, COL_RED);
+      tft.drawLine(cx + 18, y0 + 133 + w, cx + 23, y0 + 154 + w, COL_RED);
+      tft.drawLine(cx - 23, y0 + 154 + w, cx + 23, y0 + 154 + w, COL_RED);
     }
   }
 }
+
 void saveOdoToMemory() {
   prefs.putFloat("tripOdo", tripOdo);
   prefs.putDouble("totalOdo", exactTotalOdo);
