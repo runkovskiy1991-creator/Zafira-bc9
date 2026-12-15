@@ -38,6 +38,8 @@ uint16_t activeAmber = COL_AMBER_DAY;
 
 uint8_t doorMask = 0;
 uint8_t prevDoorMask = 0xFF;
+uint8_t rawDoorB2 = 0;
+uint8_t rawDoorB3 = 0;
 
 int prevCoolant = -999;
 int prevVoltX10 = -999;
@@ -126,33 +128,37 @@ void drawBatteryIcon(int x, int y, uint16_t col) {
   tft.drawFastHLine(x + 3, y + 8, 4, col);
 }
 
+// --- СУЧАСНИЙ ОБ'ЄМНИЙ 3D-ІНДИКАТОР БЛИЖНЬОГО СВІТЛА ---
 void drawLowBeamIcon(int x, int y, bool active) {
-  if (!active) {
-    tft.fillRect(x, y, 30, 22, COL_BG);
-    return;
-  }
-  uint16_t col = COL_GREEN;
+  tft.fillRect(x - 2, y - 1, 34, 24, COL_BG);
+  if (!active) return;
 
-  tft.drawFastVLine(x + 15, y + 2, 17, col);
-  tft.drawFastVLine(x + 16, y + 2, 17, col);
+  uint16_t cGlow  = rgb565(0, 95, 25);     // М'який темний ореол лінзи
+  uint16_t cMain  = rgb565(0, 235, 65);    // Насичений сучасний зелений
+  uint16_t cLight = rgb565(150, 255, 175); // Світлий блік лінзи
 
-  tft.drawLine(x + 16, y + 2, x + 22, y + 3, col);
-  tft.drawLine(x + 22, y + 3, x + 25, y + 7, col);
-  tft.drawLine(x + 25, y + 7, x + 25, y + 13, col);
-  tft.drawLine(x + 25, y + 13, x + 22, y + 17, col);
-  tft.drawLine(x + 22, y + 17, x + 16, y + 18, col);
+  // 1. Об'ємний корпус фари (заокруглена лінза D-подібної форми з бліком)
+  tft.fillCircle(x + 19, y + 11, 9, cGlow);
+  tft.fillCircle(x + 19, y + 11, 8, cMain);
+  tft.fillRect(x + 10, y + 2, 9, 19, COL_BG); // Зріз передньої площини лінзи
 
-  tft.drawLine(x + 16, y + 3, x + 21, y + 4, col);
-  tft.drawLine(x + 21, y + 4, x + 24, y + 8, col);
-  tft.drawLine(x + 24, y + 8, x + 24, y + 12, col);
-  tft.drawLine(x + 24, y + 12, x + 21, y + 16, col);
-  tft.drawLine(x + 21, y + 16, x + 16, y + 17, col);
+  // Вертикальна планка розсіювача (товщина 3 px)
+  tft.fillRoundRect(x + 16, y + 3, 3, 17, 1, cMain);
+  // Світлий відблиск усередині лінзи (ефект скла)
+  tft.drawPixel(x + 22, y + 7, cLight);
+  tft.drawPixel(x + 23, y + 8, cLight);
+  tft.drawPixel(x + 23, y + 9, cLight);
 
-  for (int i = 0; i < 3; i++) {
-    int yRight = y + 4 + i * 5;
-    int yLeft  = yRight + 3;
-    tft.drawLine(x + 2, yLeft, x + 12, yRight, col);
-    tft.drawLine(x + 2, yLeft + 1, x + 12, yRight + 1, col);
+  // 2. 4 гладкі похилі світлові промені з плавним згасанням яскравості
+  for (int i = 0; i < 4; i++) {
+    int yR = y + 3 + i * 4;
+    int yL = yR + 3;
+    // Основна яскрава частина променя
+    tft.drawLine(x + 4, yL - 1, x + 13, yR, cMain);
+    tft.drawLine(x + 4, yL,     x + 13, yR + 1, cMain);
+    // Плавний хвіст променя (ефект затухання світла)
+    tft.drawLine(x + 1, yL,     x + 4,  yL - 1, cGlow);
+    tft.drawLine(x + 1, yL + 1, x + 4,  yL, cGlow);
   }
 }
 
@@ -175,28 +181,21 @@ void drawGradientLine(int yBase) {
   }
 }
 
-// --- ПОПІКСЕЛЬНИЙ 3D-РЕНДЕРИНГ OPEL ZAFIRA B ТОЧНО ПО КАРТИНЦІ З ФОТО ---
+// --- ПОПІКСЕЛЬНИЙ 3D-РЕНДЕРИНГ OPEL ZAFIRA B ---
 void drawCarDoors(uint8_t mask) {
   tft.fillRect(16, 52, 208, 166, COL_BG);
 
   int cx = 120;
-  int y0 = 56; // Верхня точка носа (висота моделі 148 px: y = 56..204)
+  int y0 = 56;
 
-  // Попіксельна генерація плавного 3D-кузова Zafira B (як на фото, у насиченому жовто-кремовому тоні)
   for (int dy = 0; dy <= 148; dy++) {
-    float t = (float)dy / 148.0f; // 0.0 (ніс) .. 1.0 (корма)
     float halfW = 0.0f;
-
-    // Профіль ширини кузова Zafira B з фото:
     if (dy < 26) {
-      // Плавна параболічна дуга носа та крил
       float u = (float)dy / 26.0f;
       halfW = 26.5f * sqrtf(1.0f - (1.0f - u) * (1.0f - u) * 0.85f);
     } else if (dy <= 132) {
-      // Основна частина кузова (26.5 -> 27.5 px)
       halfW = 26.5f + 1.0f * ((float)(dy - 26) / 106.0f);
     } else {
-      // Плавне заокруглення заднього бампера
       float u = (float)(dy - 132) / 16.0f;
       halfW = 27.5f * sqrtf(fmaxf(0.0f, 1.0f - u * u * 0.78f));
     }
@@ -205,82 +204,47 @@ void drawCarDoors(uint8_t mask) {
     int y = y0 + dy;
 
     for (int dx = -wInt; dx <= wInt; dx++) {
-      float nx = (wInt > 0) ? ((float)abs(dx) / halfW) : 0.0f; // 0.0 в центрі -> 1.0 на краю борту
-
-      // Базовий жовто-кремовий 3D-шейдинг (світліший центр даху/капота і темніші заокруглені борти)
+      float nx = (wInt > 0) ? ((float)abs(dx) / halfW) : 0.0f;
       float shade = 1.0f - 0.42f * nx * nx;
       uint8_t r = (uint8_t)(235.0f * shade);
       uint8_t g = (uint8_t)(192.0f * shade);
       uint8_t b = (uint8_t)(82.0f * shade);
 
-      // 1. Хромована решітка радіатора на носі (dy = 1..4)
-      if (dy >= 1 && dy <= 3 && abs(dx) <= 13) {
-        r = 248; g = 242; b = 215;
-      }
-      if (dy >= 1 && dy <= 4 && abs(dx) <= 2) {
-        r = 255; g = 250; b = 230; // Емблема Opel
-      }
+      if (dy >= 1 && dy <= 3 && abs(dx) <= 13) { r = 248; g = 242; b = 215; }
+      if (dy >= 1 && dy <= 4 && abs(dx) <= 2)  { r = 255; g = 250; b = 230; }
+      if (dy >= 5 && dy <= 18 && nx > 0.66f && nx < 0.94f) { r = 255; g = 252; b = 238; }
 
-      // 2. Передні фари по кутах носа (dy = 5..18, nx > 0.65)
-      if (dy >= 5 && dy <= 18 && nx > 0.66f && nx < 0.94f) {
-        r = 255; g = 252; b = 238;
-      }
-
-      // 3. Велике чорне панорамне лобове скло (dy = 29..56)
       float glassTopY = 29.0f + 4.5f * (nx * nx * 2.2f);
       float glassBotY = 56.0f - 2.0f * (nx * nx * 2.0f);
       float glassHalfW = 21.5f - (dy - 29) * 0.09f;
       if (dy >= (int)glassTopY && dy <= (int)glassBotY && abs(dx) <= (int)glassHalfW) {
-        // Глибоке чорне скло з легким відблиском
         r = 16; g = 15; b = 13;
-        if (dy >= 31 && dy <= 33 && abs(dx) <= 14) {
-          r = 48; g = 44; b = 36; // Двірники біля низу скла
-        }
+        if (dy >= 31 && dy <= 33 && abs(dx) <= 14) { r = 48; g = 44; b = 36; }
       }
 
-      // 4. Світло-кремова панель даху Zafira (dy = 56..131, плавно звужується до корми)
       float roofHalfW = 19.0f - ((float)(dy - 56) / 75.0f) * 3.5f;
       if (dy >= 56 && dy <= 131 && abs(dx) <= (int)roofHalfW) {
-        // Тонкий темний жолоб по краю даху (як на фото)
-        if (abs(dx) >= (int)roofHalfW - 1) {
-          r = 115; g = 92; b = 38;
-        } else {
-          r = 238; g = 198; b = 94;
-        }
+        if (abs(dx) >= (int)roofHalfW - 1) { r = 115; g = 92; b = 38; }
+        else { r = 238; g = 198; b = 94; }
       }
 
-      // 5. Чорні бокові вікна вздовж бортів (dy = 45..131)
       if (dy >= 45 && dy <= 131 && abs(dx) >= (int)(roofHalfW + 1) && abs(dx) <= (int)(halfW - 2)) {
-        // Стійки даху (B-pillar та C-pillar у колір кузова)
-        if ((dy >= 76 && dy <= 78) || (dy >= 107 && dy <= 109)) {
-          // Залишаємо колір кузова
-        } else {
+        if (!((dy >= 76 && dy <= 78) || (dy >= 107 && dy <= 109))) {
           r = 18; g = 17; b = 15;
         }
       }
 
-      // 6. Заднє чорне скло (dy = 134..143) та червоний стоп-сигнал (dy = 132..133)
-      if (dy >= 132 && dy <= 133 && abs(dx) <= 6) {
-        r = 230; g = 25; b = 25;
-      }
+      if (dy >= 132 && dy <= 133 && abs(dx) <= 6) { r = 230; g = 25; b = 25; }
       float rearGlassW = 16.0f + (dy - 134) * 0.45f;
-      if (dy >= 134 && dy <= 143 && abs(dx) <= (int)rearGlassW) {
-        r = 16; g = 15; b = 13;
-      }
-
-      // 7. Задні червоні ліхтарі по кутах корми (dy = 138..145)
-      if (dy >= 138 && dy <= 145 && nx > 0.72f) {
-        r = 215; g = 22; b = 22;
-      }
+      if (dy >= 134 && dy <= 143 && abs(dx) <= (int)rearGlassW) { r = 16; g = 15; b = 13; }
+      if (dy >= 138 && dy <= 145 && nx > 0.72f) { r = 215; g = 22; b = 22; }
 
       tft.drawPixel(cx + dx, y, rgb565(r, g, b));
     }
   }
 
-  // Плавничок антени на даху перед стоп-сигналом
   tft.drawFastVLine(cx, y0 + 126, 5, rgb565(20, 18, 16));
 
-  // Витягнуті бокові дзеркала на ніжках (як на фото, y0 + 42)
   uint16_t cMir = rgb565(195, 156, 68);
   uint16_t cMirD = rgb565(120, 94, 36);
   tft.drawLine(cx - 26, y0 + 42, cx - 32, y0 + 43, cMirD);
@@ -288,7 +252,13 @@ void drawCarDoors(uint8_t mask) {
   tft.drawLine(cx + 26, y0 + 42, cx + 32, y0 + 43, cMirD);
   tft.fillTriangle(cx + 30, y0 + 42, cx + 38, y0 + 44, cx + 37, y0 + 46, cMir);
 
-  // 8. Відкриті двері та багажник (яскраво-червоні об'ємні стулки)
+  // Мініатюрний код байтів дверей у кутку для перевірки задніх дверей (приберемо після тесту)
+  tft.setTextFont(1);
+  tft.setTextSize(1);
+  tft.setTextColor(rgb565(140, 120, 70), COL_BG);
+  tft.setCursor(18, 206);
+  tft.printf("%02X:%02X", rawDoorB2, rawDoorB3);
+
   bool dFL = (mask & 0x40);
   bool dRL = (mask & 0x20);
   bool dRR = (mask & 0x08) || (mask & 0x02) || (mask & 0x01);
@@ -332,7 +302,6 @@ void drawCarDoors(uint8_t mask) {
     }
   }
 }
-
 void saveOdoToMemory() {
   prefs.putFloat("tripOdo", tripOdo);
   prefs.putDouble("totalOdo", exactTotalOdo);
@@ -372,16 +341,20 @@ void readLSCAN() {
         break;
 
       case 0x230:
-        if (len >= 3) {
+        if (len >= 4) {
+          rawDoorB2 = buf[2];
+          rawDoorB3 = buf[3];
           doorMask = buf[2] & 0x7F;
         }
         break;
 
       case 0x305:
         if (len >= 3) {
-          bool beam = ((buf[2] & 0x80) != 0);
-          lightsOn = beam;
-          lowBeamOn = beam;
+          // Габарити вмикають притухання (0x20 або 0x40), ближнє світло (0x80) вмикає зелену фару
+          bool parkingOrBeam = ((buf[2] & 0xE0) != 0);
+          bool lowBeam = ((buf[2] & 0x80) != 0);
+          lightsOn = parkingOrBeam;
+          lowBeamOn = lowBeam;
         }
         break;
 
