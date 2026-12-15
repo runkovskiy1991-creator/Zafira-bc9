@@ -25,7 +25,7 @@ bool lsCanReady = false;
 #define COL_RED        0xF800
 #define COL_GREEN      0x07E0
 
-// Поточні показники (початкові нулі, щоб одразу бачити живі дані)
+// Поточні показники
 int coolantTemp = 0;
 float batteryVolt = 0.0;
 int vehicleSpeed = 0;
@@ -198,35 +198,29 @@ void resetTripCounter() {
   saveTripToMemory();
 }
 
-// --- ПРЯМИЙ ЗАПИТ ТЕМПЕРАТУРИ ТА ШВИДКОСТІ ПО OBD-II (HS-CAN 0x7DF) ---
 void sendOBDRequest() {
   twai_message_t tx = {};
   tx.identifier = 0x7DF;
   tx.data_length_code = 8;
   tx.data[0] = 0x02;
-  tx.data[1] = 0x01; // Mode 01: Current Data
-  tx.data[2] = (obdPidStep == 0) ? 0x05 : 0x0D; // 0x05 = Coolant Temp, 0x0D = Vehicle Speed
+  tx.data[1] = 0x01;
+  tx.data[2] = (obdPidStep == 0) ? 0x05 : 0x0D;
   obdPidStep = (obdPidStep + 1) % 2;
   twai_transmit(&tx, pdMS_TO_TICKS(5));
 }
-
-// --- ЧИТАННЯ ШИНИ HS-CAN (500 кбіт/с) ---
 void readHSCAN() {
   twai_message_t msg;
   while (twai_receive(&msg, 0) == ESP_OK) {
     hsRxCount++;
     lastHsId = msg.identifier;
 
-    // 1. Відповідь ЕБУ двигуна на наш OBD-II запит (працює на ВСІХ моторах Astra H / Zafira B)
     if (msg.identifier == 0x7E8 && msg.data[1] == 0x41) {
       if (msg.data[2] == 0x05) {
         coolantTemp = (int)msg.data[3] - 40;
       } else if (msg.data[2] == 0x0D) {
         vehicleSpeed = (int)msg.data[3];
       }
-    }
-    // 2. Пасивне читання пакетів HS-CAN Astra H / Zafira B
-    else if (msg.identifier == 0x145 && msg.data_length_code >= 6) {
+    } else if (msg.identifier == 0x145 && msg.data_length_code >= 6) {
       coolantTemp = (int)msg.data[3] - 40;
       vehicleSpeed = ((msg.data[4] << 8) | msg.data[5]) / 128;
     } else if (msg.identifier == 0x108 && msg.data_length_code >= 6) {
@@ -235,7 +229,6 @@ void readHSCAN() {
   }
 }
 
-// --- ЧИТАННЯ ШИНИ LS-CAN / SW-CAN (33.3 кбіт/с, 11-bit та 29-bit GMLAN) ---
 void readLSCAN() {
   if (!lsCanReady) return;
   long unsigned int rxId;
@@ -245,25 +238,20 @@ void readLSCAN() {
   while (LS_CAN.checkReceive() == CAN_MSGAVAIL) {
     LS_CAN.readMsgBuf(&rxId, &len, buf);
     lsRxCount++;
-    uint32_t cleanId = rxId & 0x1FFFFFFF; // Очищення прапорця Extended ID (0x80000000)
+    uint32_t cleanId = rxId & 0x1FFFFFFF;
     lastLsId = cleanId;
 
-    // Напруга АКБ (GMLAN Astra H: 0x10080040 або 0x175)
     if (cleanId == 0x10080040 && len >= 2) {
       batteryVolt = buf[1] / 10.0f;
     } else if (cleanId == 0x175 && len >= 2) {
       batteryVolt = buf[1] / 10.0f;
-    }
-    // Габарити та ближнє світло (GMLAN Astra H: 0x10040040 або 0x230)
-    else if (cleanId == 0x10040040 && len >= 2) {
+    } else if (cleanId == 0x10040040 && len >= 2) {
       lightsOn = ((buf[0] & 0x03) != 0);
       lowBeamOn = ((buf[0] & 0x02) != 0);
     } else if (cleanId == 0x230 && len >= 2) {
       lightsOn = ((buf[1] & 0x07) != 0);
       lowBeamOn = ((buf[1] & 0x04) != 0);
-    }
-    // Пробіг одометра (GMLAN Astra H: 0x10280060 або 0x510)
-    else if (cleanId == 0x10280060 && len >= 4) {
+    } else if (cleanId == 0x10280060 && len >= 4) {
       totalOdo = ((long)buf[0] << 16) | ((long)buf[1] << 8) | buf[2];
     } else if (cleanId == 0x510 && len >= 4) {
       totalOdo = ((long)buf[1] << 16) | ((long)buf[2] << 8) | buf[3];
@@ -329,38 +317,123 @@ void updateValues(bool forceRedraw) {
   if (forceRedraw || coolantTemp != prevCoolant) {
     prevCoolant = coolantTemp;
     uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : activeAmber;
-LS_CAN.setMode(MCP_NORMAL);
-lsCanReady = true;
+    drawThermometerIcon(12, 13, tempCol);
+    sprintf(buf, "%d", coolantTemp);
+    drawSmoothField(31, 9, 48, 26, buf, tempCol, ML_DATUM, 12);
+  }
+
+  if (forceRedraw || (int)lowBeamOn != prevLowBeam) {
+    prevLowBeam = (int)lowBeamOn;
+    drawLowBeamIcon(105, 12, lowBeamOn);
+  }
+
+  int voltX10 = (int)(batteryVolt * 10.0 + 0.5);
+  if (forceRedraw || voltX10 != prevVoltX10) {
+    prevVoltX10 = voltX10;
+    uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.2 || batteryVolt > 15.2)) ? COL_RED : activeAmber;
+    sprintf(buf, "%.1f", batteryVolt);
+    drawSmoothField(150, 9, 54, 26, buf, voltCol, MR_DATUM, 12);
+    drawBatteryIcon(208, 14, voltCol);
+  }
+
+  if (forceRedraw || vehicleSpeed != prevSpeed) {
+    prevSpeed = vehicleSpeed;
+    sprintf(buf, "%d", vehicleSpeed);
+    drawSmoothField(20, 82, 200, 84, buf, activeAmber, MC_DATUM, 8);
+  }
+
+  sprintf(buf, "HS:%lu (%lX) LS:%lu (%lX)", hsRxCount, lastHsId, lsRxCount, lastLsId);
+  drawSmoothField(8, 202, 224, 14, buf, COL_GREEN, MC_DATUM, 1);
+
+  long tripX10 = (long)(tripOdo * 10.0 + 0.5);
+  if (forceRedraw || tripX10 != prevTripX10) {
+    prevTripX10 = tripX10;
+    sprintf(buf, "%.1f", tripOdo);
+    drawSmoothField(32, 238, 176, 34, buf, activeAmber, MC_DATUM, 18);
+  }
+
+  if (forceRedraw || totalOdo != prevOdo) {
+    prevOdo = totalOdo;
+    sprintf(buf, "%06ld", totalOdo);
+    drawSmoothField(32, 278, 176, 34, buf, activeAmber, MC_DATUM, 18);
+  }
 }
+
+void applyBrightnessMode() {
+  activeAmber = lightsOn ? COL_AMBER_NITE : COL_AMBER_DAY;
+  ledcWrite(0, lightsOn ? 80 : 255);
+  drawStaticLayout();
+  updateValues(true);
 }
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(RESET_BTN_PIN, INPUT_PULLUP);
+
+  prefs.begin("bc_opel", false);
+  tripOdo = prefs.getFloat("tripOdo", 0.0f);
+
+  ledcSetup(0, 5000, 8);
+  ledcAttachPin(BL_PIN, 0);
+  ledcWrite(0, 0);
+
+  tft.init();
+  tft.setRotation(2);
+  tft.fillScreen(COL_BG);
+  delay(50);
+
+  ledcWrite(0, 255);
+  drawOpelSplash();
+
+  drawStaticLayout();
+  updateValues(true);
+
+  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HS_CAN_TX, HS_CAN_RX, TWAI_MODE_NORMAL);
+  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
+  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
+    twai_start();
+  }
+
+  if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) {
+    LS_CAN.setMode(MCP_NORMAL);
+    lsCanReady = true;
+  }
+}
+
 void loop() {
-readHSCAN();
-readLSCAN();
-checkHardwareResetButton();
-// Надсилаємо OBD-запит температури та швидкості 4 рази на секунду
-if (millis() - lastObdReq >= 250) {
-lastObdReq = millis();
-sendOBDRequest();
-}
-if (lightsOn != prevLightsOn) {
-prevLightsOn = lightsOn;
-applyBrightnessMode();
-}
-if (millis() - lastTripCalc >= 1000) {
-lastTripCalc = millis();
-if (vehicleSpeed > 0) {
-tripOdo += (vehicleSpeed / 3600.0f);
-tripDirty = true;
-}
-}
-if (tripDirty) {
-if ((vehicleSpeed == 0 && prevVehicleSpeed > 0) || (millis() - lastTripSave >= 10000)) {
-saveTripToMemory();
-}
-}
-prevVehicleSpeed = vehicleSpeed;
-if (millis() - lastDraw >= 200) {
-lastDraw = millis();
-updateValues(false);
-}
+  readHSCAN();
+  readLSCAN();
+  checkHardwareResetButton();
+
+  if (millis() - lastObdReq >= 250) {
+    lastObdReq = millis();
+    sendOBDRequest();
+  }
+
+  if (lightsOn != prevLightsOn) {
+    prevLightsOn = lightsOn;
+    applyBrightnessMode();
+  }
+
+  if (millis() - lastTripCalc >= 1000) {
+    lastTripCalc = millis();
+    if (vehicleSpeed > 0) {
+      tripOdo += (vehicleSpeed / 3600.0f);
+      tripDirty = true;
+    }
+  }
+
+  if (tripDirty) {
+    if ((vehicleSpeed == 0 && prevVehicleSpeed > 0) || (millis() - lastTripSave >= 10000)) {
+      saveTripToMemory();
+    }
+  }
+  prevVehicleSpeed = vehicleSpeed;
+
+  if (millis() - lastDraw >= 200) {
+    lastDraw = millis();
+    updateValues(false);
+  }
 }
