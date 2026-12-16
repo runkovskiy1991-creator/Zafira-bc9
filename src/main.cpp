@@ -81,6 +81,7 @@ bool odoDirty = false;
 unsigned long lastCanActivity = 0;
 unsigned long idleClosedStart = 0;
 bool isSleeping = false;
+const unsigned long CAN_SLEEP_TIMEOUT_MS = 15000;
 
 unsigned long hwBtnPressStart = 0;
 bool hwBtnResetDone = false;
