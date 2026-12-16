@@ -43,8 +43,7 @@ int prevCenterPage = -1;
 bool phoneBtnPressed = false;
 unsigned long lastBtnToggle = 0;
 
-// Штатна логіка ключа, димера та сну (точно знято з відео)
-uint8_t keyStateByte = 0x00;  // 0x54/0x74 = Запалювання, 0x30 = Ключ у замку, 0x20/0x00 = Ключ витягнуто
+uint8_t keyStateByte = 0x00;
 bool ignitionOn = false;
 bool prevIgnitionOn = false;
 bool keyInserted = false;
@@ -54,7 +53,7 @@ bool lightsOn = false;
 bool lowBeamOn = false;
 bool prevLightsOn = false;
 int prevLowBeam = -1;
-uint8_t dimmerRaw = 165;      // Реальний діапазон коліщатка з відео: 156 .. 171
+uint8_t dimmerRaw = 165;
 uint8_t prevDimmerRaw = 0xFF;
 uint16_t activeAmber = COL_AMBER_DAY;
 
@@ -77,11 +76,11 @@ unsigned long lastTripCalc = 0;
 unsigned long lastTripSave = 0;
 bool odoDirty = false;
 
-// Таймери синхронного сну та пробудження (як штатна приборка Zafira B)
 unsigned long lastCanActivity = 0;
-unsigned long idleClosedStart = 0;
+unsigned long keyInAccStart = 0;
 bool isSleeping = false;
-const unsigned long CAN_SLEEP_TIMEOUT_MS = 15000;
+const unsigned long KEY_ACC_TIMEOUT_MS = 20000;
+const unsigned long CAN_SLEEP_TIMEOUT_MS = 20000;
 
 unsigned long hwBtnPressStart = 0;
 bool hwBtnResetDone = false;
@@ -91,8 +90,7 @@ uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 int getTargetBacklight() {
-  if (!lightsOn) return 255; // Вдень 100% яскравість
-  // Точне калібрування під твоє коліщатко (156 .. 171 -> ШІМ 15 .. 220)
+  if (!lightsOn) return 255;
   int clamped = constrain((int)dimmerRaw, 156, 171);
   return map(clamped, 156, 171, 15, 220);
 }
@@ -392,7 +390,7 @@ void readLSCAN() {
         }
         break;
 
-      case 0x170: // Статус ключа запалювання (0x54/0x74 = Запалювання, 0x30 = Ключ у замку, 0x20 = Витягнуто)
+      case 0x170:
         if (len >= 1) {
           keyStateByte = buf[0];
           ignitionOn = ((buf[0] & 0x40) != 0);
@@ -400,7 +398,7 @@ void readLSCAN() {
         }
         break;
 
-      case 0x175: // СУВОРО кнопка телефонної трубки (байт 5 == 0x50)
+      case 0x175:
         if (len >= 6) {
           bool phonePressed = ((buf[5] & 0x50) == 0x50);
           if (phonePressed && !phoneBtnPressed && (millis() - lastBtnToggle > 400)) {
@@ -419,7 +417,7 @@ void readLSCAN() {
         }
         break;
 
-      case 0x295: // Коліщатко яскравості підсвітки приборки (156 .. 171)
+      case 0x295:
         if (len >= 4 && buf[3] >= 120) {
           dimmerRaw = buf[3];
         }
@@ -653,21 +651,21 @@ void applyBrightnessMode() {
   updateValues(true);
 }
 
-// --- СИНХРОННЕ ЗАТУХАННЯ ТА СОН (ЯК ШТАТНЕ ВІКОНЦЕ ОДОМЕТРА ZAFIRA B) ---
 void enterStandbySleep() {
   if (isSleeping) return;
   isSleeping = true;
   ignitionOn = false;
   prevIgnitionOn = false;
+  keyInAccStart = 0;
 
   if (odoDirty) {
     saveOdoToMemory();
   }
 
   int curBl = getTargetBacklight();
-  for (int b = curBl; b >= 0; b -= 12) {
+  for (int b = curBl; b >= 0; b -= 15) {
     ledcWrite(0, b);
-    delay(15);
+    delay(12);
   }
   ledcWrite(0, 0);
 
@@ -678,11 +676,10 @@ void enterStandbySleep() {
   delay(50);
 }
 
-// --- ТИХЕ ПРОБУДЖЕННЯ БЕЗ ЗАСТАВКИ (ВІДКРИТТЯ ДВЕРЕЙ / ВСТАВЛЕНИЙ КЛЮЧ) ---
 void wakeUpQuietly() {
   if (!isSleeping) return;
   isSleeping = false;
-  idleClosedStart = 0;
+  keyInAccStart = 0;
 
   tft.writecommand(0x11);
   delay(120);
@@ -736,7 +733,6 @@ void loop() {
   readLSCAN();
   checkHardwareResetButton();
 
-  // 1. Умови пробудження зі сну: відкрили двері, вставили ключ, повернули запалювання або ввімкнули світло
   bool wakeTrigger = (doorMask != 0 && prevDoors == 0) ||
                      (keyInserted && !wasKeyInserted) ||
                      (ignitionOn && !prevIgnitionOn) ||
@@ -746,33 +742,29 @@ void loop() {
     wakeUpQuietly();
   }
 
-  // 2. Поворот ключа в запалювання (OFF -> ON) -> запуск вітальної анімації OPEL ZAFIRA!
   if (!isSleeping && ignitionOn && !prevIgnitionOn) {
     drawOpelSplash();
     drawStaticLayout();
     updateValues(true);
   }
-  prevIgnitionOn = ignitionOn;
-  prevKeyInserted = keyInserted;
 
-  // 3. Відкаліброване коліщатко яскравості (156 .. 171) -> плавна зміна яскравості
   if (!isSleeping && lightsOn && (dimmerRaw != prevDimmerRaw)) {
     prevDimmerRaw = dimmerRaw;
     ledcWrite(0, getTargetBacklight());
   }
 
-  // 4. Синхронне засинання зі штатною приборкою:
-  // Якщо ключ витягнуто (keyInserted == false) і всі двері зачинено (doorMask == 0) понад 6 секунд
-  // АБО в шині повна тиша понад 15 секунд -> плавно гасимо екран!
   if (!isSleeping) {
-    bool carIdleClosed = (!ignitionOn && !keyInserted && doorMask == 0 && !lightsOn);
-    if (carIdleClosed) {
-      if (idleClosedStart == 0) idleClosedStart = millis();
-      if (millis() - idleClosedStart >= 6000) {
+    if (ignitionOn) {
+      keyInAccStart = 0;
+    } else if (lightsOn) {
+      keyInAccStart = 0;
+    } else if (!keyInserted) {
+      enterStandbySleep();
+    } else {
+      if (keyInAccStart == 0) keyInAccStart = millis();
+      if (millis() - keyInAccStart >= KEY_ACC_TIMEOUT_MS) {
         enterStandbySleep();
       }
-    } else {
-      idleClosedStart = 0;
     }
 
     if (!isSleeping && (millis() - lastCanActivity >= CAN_SLEEP_TIMEOUT_MS)) {
@@ -780,7 +772,11 @@ void loop() {
     }
   }
 
+  prevIgnitionOn = ignitionOn;
+  prevKeyInserted = keyInserted;
+
   if (isSleeping) {
+    prevLightsOn = lightsOn;
     delay(20);
     return;
   }
