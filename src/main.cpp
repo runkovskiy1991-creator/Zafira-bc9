@@ -4,39 +4,28 @@
 
 TFT_eSPI tft = TFT_eSPI();
 const int BL_PIN = 32;
-const gpio_num_t HSCAN_TX_PIN = GPIO_NUM_21;
-const gpio_num_t HSCAN_RX_PIN = GPIO_NUM_22;
 
-struct SpeedPreset {
-  const char* name;
-  twai_timing_config_t timing;
-};
-
-// Налаштування таймінгів для всіх шин Opel (HS-CAN 500k, 250k, 125k, 100k та MS-CAN 95.2k)
-SpeedPreset presets[] = {
-  { "500 kbps (HS-CAN)", TWAI_TIMING_CONFIG_500KBITS() },
-  { "250 kbps",          TWAI_TIMING_CONFIG_250KBITS() },
-  { "125 kbps",          TWAI_TIMING_CONFIG_125KBITS() },
-  { "100 kbps",          TWAI_TIMING_CONFIG_100KBITS() },
-  { "95.2 kbps (MS-CAN)", { .brp = 42, .tseg_1 = 15, .tseg_2 = 4, .sjw = 3, .triple_sampling = false } }
-};
-
-int curPreset = 0;
+bool swapped = false;
 bool locked = false;
 unsigned long pktCount = 0;
 uint32_t lastId = 0;
 uint8_t lastData[8] = {0};
 
-void startCanWithPreset(int idx) {
+void setupTwaiPins(bool swapPins) {
   twai_stop();
   twai_driver_uninstall();
   delay(20);
 
-  gpio_set_pull_mode(HSCAN_RX_PIN, GPIO_PULLUP_ONLY);
-  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_LISTEN_ONLY);
+  gpio_num_t txPin = swapPins ? GPIO_NUM_22 : GPIO_NUM_21;
+  gpio_num_t rxPin = swapPins ? GPIO_NUM_21 : GPIO_NUM_22;
+
+  gpio_set_pull_mode(rxPin, GPIO_PULLUP_ONLY);
+
+  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(txPin, rxPin, TWAI_MODE_LISTEN_ONLY);
+  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
   twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
-  if (twai_driver_install(&g_config, &presets[idx].timing, &f_config) == ESP_OK) {
+  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
     twai_start();
   }
 }
@@ -52,7 +41,7 @@ void setup() {
   tft.setRotation(2);
   tft.fillScreen(0x0000);
 
-  startCanWithPreset(curPreset);
+  setupTwaiPins(false);
 }
 
 unsigned long lastSwitch = 0;
@@ -62,16 +51,16 @@ void loop() {
   twai_message_t rxMsg;
   while (twai_receive(&rxMsg, 0) == ESP_OK) {
     pktCount++;
-    locked = true; // Знайшли правильну швидкість!
+    locked = true;
     lastId = rxMsg.identifier;
     memcpy(lastData, rxMsg.data, 8);
   }
 
-  // Якщо пакети ще не спіймали — кожні 1.5 сек пробуємо наступну швидкість
-  if (!locked && (millis() - lastSwitch >= 1500)) {
+  // Кожні 2 секунди міняємо піни 21 і 22 місцями, доки не підуть пакети
+  if (!locked && (millis() - lastSwitch >= 2000)) {
     lastSwitch = millis();
-    curPreset = (curPreset + 1) % 5;
-    startCanWithPreset(curPreset);
+    swapped = !swapped;
+    setupTwaiPins(swapped);
   }
 
   if (millis() - lastDraw >= 200) {
@@ -81,9 +70,10 @@ void loop() {
 
     tft.setTextFont(1);
     tft.setTextSize(1);
+
     tft.setCursor(6, 12);
     tft.setTextColor(locked ? 0x07E0 : 0xD260, 0x0000);
-    tft.printf("SPEED: %s      ", presets[curPreset].name);
+    tft.printf("PINS: %s      ", swapped ? "TX=22, RX=21 (SWAPPED)" : "TX=21, RX=22 (NORMAL) ");
 
     tft.setCursor(6, 30);
     tft.printf("PKT: %lu | RX_ERR: %lu   ", pktCount, status.rx_error_counter);
