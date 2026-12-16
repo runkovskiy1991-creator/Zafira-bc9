@@ -754,17 +754,15 @@ void loop() {
   }
 
   if (!isSleeping) {
-    if (ignitionOn) {
+    if (ignitionOn || lightsOn || doorMask != 0) {
       keyInAccStart = 0;
-    } else if (lightsOn) {
-      keyInAccStart = 0;
-    } else if (!keyInserted) {
-      enterStandbySleep();
-    } else {
+    } else if (keyInserted) {
       if (keyInAccStart == 0) keyInAccStart = millis();
       if (millis() - keyInAccStart >= KEY_ACC_TIMEOUT_MS) {
         enterStandbySleep();
       }
+    } else {
+      enterStandbySleep();
     }
 
     if (!isSleeping && (millis() - lastCanActivity >= CAN_SLEEP_TIMEOUT_MS)) {
