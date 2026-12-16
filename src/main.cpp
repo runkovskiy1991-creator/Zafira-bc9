@@ -9,12 +9,10 @@ TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite numSpr = TFT_eSprite(&tft);
 Preferences prefs;
 
-// Піни підключення
 const int MCP_CS_PIN = 5;
-const int BL_PIN = 32;        // Провід BL дисплея -> GPIO 32 (D32)
+const int BL_PIN = 32;
 const int RESET_BTN_PIN = 26;
 
-// Вбудований HS-CAN (WCMCU-230: CTX -> 21, CRX -> 22)
 const gpio_num_t HSCAN_TX_PIN = GPIO_NUM_21;
 const gpio_num_t HSCAN_RX_PIN = GPIO_NUM_22;
 
@@ -37,7 +35,6 @@ double exactTotalOdo = 0.0;
 long totalOdo = 0;
 float tripOdo = 0.0;
 
-// Паливний БК
 float fuelLiters = 45.0f;
 bool fuelInitialized = false;
 double usedFuelLiters = 0.0;
@@ -76,10 +73,11 @@ unsigned long lastTripCalc = 0;
 unsigned long lastTripSave = 0;
 bool odoDirty = false;
 
-// Контроль активності CAN-шини для автоматичного сну (логіка штатної приборки)
 unsigned long lastCanActivity = 0;
+unsigned long lastLsRx = 0;
+unsigned long lastHsRx = 0;
 bool isSleeping = false;
-const unsigned long CAN_SLEEP_TIMEOUT_MS = 12000; // Засинання через 12 сек тиші в CAN
+const unsigned long CAN_SLEEP_TIMEOUT_MS = 15000;
 
 unsigned long hwBtnPressStart = 0;
 bool hwBtnResetDone = false;
@@ -88,7 +86,6 @@ uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
 
-// --- МІНІМАЛІСТИЧНИЙ ПЛОСКИЙ БІЛИЙ ЛОГОТИП OPEL + ZAFIRA ---
 void drawCleanOpelLogo() {
   int cx = 120;
   int cy = 132;
@@ -377,7 +374,8 @@ void readHSCAN() {
   twai_message_t rxMsg;
 
   while (twai_receive(&rxMsg, 0) == ESP_OK) {
-    lastCanActivity = millis(); // Фіксуємо активність моторної шини
+    lastCanActivity = millis();
+    lastHsRx = millis();
     if (rxMsg.rtr) continue;
     uint32_t id = rxMsg.identifier;
     uint8_t len = rxMsg.data_length_code;
@@ -421,7 +419,8 @@ void readLSCAN() {
   unsigned char buf[8];
 
   while (LS_CAN.checkReceive() == CAN_MSGAVAIL) {
-    lastCanActivity = millis(); // Фіксуємо активність салонної шини
+    lastCanActivity = millis();
+    lastLsRx = millis();
     LS_CAN.readMsgBuf(&rxId, &len, buf);
     uint32_t id = rxId & 0x1FFFFFFF;
 
@@ -493,7 +492,7 @@ void readLSCAN() {
 
 void checkHardwareResetButton() {
   if (digitalRead(RESET_BTN_PIN) == LOW) {
-    lastCanActivity = millis(); // Натискання кнопки на приборці також будить дисплей
+    lastCanActivity = millis();
     if (hwBtnPressStart == 0) {
       hwBtnPressStart = millis();
       hwBtnResetDone = false;
@@ -687,43 +686,31 @@ void applyBrightnessMode() {
   updateValues(true);
 }
 
-// --- ПЕРЕХІД У СПЛЯЧИЙ РЕЖИМ (ЕКОНОМІЯ АКБ НА СТОЯНЦІ) ---
 void enterStandbySleep() {
   if (isSleeping) return;
   isSleeping = true;
 
-  // 1. Зберігаємо пробіг та паливо у флеш-пам'ять перед сном
   if (odoDirty) {
     saveOdoToMemory();
   }
 
-  // 2. Повністю гасимо підсвітку та переводимо матрицю дисплея в апаратний сон
   ledcWrite(0, 0);
   tft.fillScreen(COL_BG);
-  tft.writecommand(0x28); // DISPOFF (вимкнення зображення)
+  tft.writecommand(0x28);
   delay(20);
-  tft.writecommand(0x10); // SLPIN (сон контролера дисплея ST7789)
+  tft.writecommand(0x10);
   delay(50);
-
-  // 3. Знижуємо частоту процесора ESP32 до мінімуму (мінімальне споживання струму)
-  setCpuFrequencyMhz(40);
 }
 
-// --- МИТТЄВЕ ПРОБУДЖЕННЯ ПРИ ПОЯВІ СИГНАЛУ В CAN-ШИНІ (ВІДКРИТТЯ ДВЕРЕЙ / КЛЮЧ) ---
 void wakeUpFromStandby() {
   if (!isSleeping) return;
   isSleeping = false;
 
-  // 1. Повертаємо повну частоту процесора ESP32 (240 МГц)
-  setCpuFrequencyMhz(240);
-
-  // 2. Виводимо дисплей зі сну
-  tft.writecommand(0x11); // SLPOUT
+  tft.writecommand(0x11);
   delay(120);
-  tft.writecommand(0x29); // DISPON
+  tft.writecommand(0x29);
   tft.fillScreen(COL_BG);
 
-  // 3. Показуємо вітальний логотип OPEL ZAFIRA і відкриваємо робочий екран
   drawOpelSplash();
   drawStaticLayout();
   updateValues(true);
@@ -772,18 +759,16 @@ void loop() {
   readHSCAN();
   checkHardwareResetButton();
 
-  // Якщо прийшов будь-який сигнал по CAN (відкрили двері, повернули ключ) — миттєво прокидаємось!
   if (isSleeping && (lastCanActivity != prevActivity)) {
     wakeUpFromStandby();
   }
 
-  // Якщо в CAN-шині повна тиша понад 12 секунд (запалювання вимкнено, двері зачинені) — засинаємо!
   if (!isSleeping && (millis() - lastCanActivity >= CAN_SLEEP_TIMEOUT_MS)) {
     enterStandbySleep();
   }
 
   if (isSleeping) {
-    delay(50); // У режимі сну робимо легку паузу між перевірками CAN-буфера для економії АКБ
+    delay(20);
     return;
   }
 
