@@ -76,6 +76,11 @@ unsigned long lastTripCalc = 0;
 unsigned long lastTripSave = 0;
 bool odoDirty = false;
 
+// Контроль активності CAN-шини для автоматичного сну (логіка штатної приборки)
+unsigned long lastCanActivity = 0;
+bool isSleeping = false;
+const unsigned long CAN_SLEEP_TIMEOUT_MS = 12000; // Засинання через 12 сек тиші в CAN
+
 unsigned long hwBtnPressStart = 0;
 bool hwBtnResetDone = false;
 
@@ -83,22 +88,19 @@ uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
 
-// --- МІНІМАЛІСТИЧНИЙ ПЛОСКИЙ БІЛИЙ ЛОГОТИП OPEL + ZAFIRA (ПО РЕФЕРЕНСУ) ---
+// --- МІНІМАЛІСТИЧНИЙ ПЛОСКИЙ БІЛИЙ ЛОГОТИП OPEL + ZAFIRA ---
 void drawCleanOpelLogo() {
   int cx = 120;
   int cy = 132;
   uint16_t colWhite = 0xFFFF;
 
-  // 1. Тонке плоске біле кільце (радіус 44..48 px, як на референсі)
   for (int r = 44; r <= 48; r++) {
     tft.drawCircle(cx, cy, r, colWhite);
   }
 
-  // 2. Чорні прорізи для перетину блискавки з кільцем
   tft.fillTriangle(cx - 66, cy - 8, cx + 22, cy - 11, cx - 12, cy - 1, COL_BG);
   tft.fillTriangle(cx + 66, cy + 8, cx - 22, cy + 11, cx + 12, cy + 1, COL_BG);
 
-  // 3. Плоска біла блискавка-зигзаг (точні пропорції нового логотипа OPEL)
   tft.fillTriangle(cx - 63, cy - 5, cx + 19, cy - 8,  cx + 12, cy - 2, colWhite);
   tft.fillTriangle(cx - 63, cy - 5, cx + 12, cy - 2,  cx - 63, cy - 2, colWhite);
 
@@ -108,7 +110,6 @@ void drawCleanOpelLogo() {
   tft.fillTriangle(cx - 12, cy + 2,  cx + 63, cy + 2,  cx + 63, cy + 5,  colWhite);
   tft.fillTriangle(cx - 19, cy + 8,  cx - 12, cy + 2,  cx + 63, cy + 5,  colWhite);
 
-  // 4. Широкий розріджений напис Z A F I R A під емблемою (як на референсі)
   tft.setFreeFont(&FreeSansBold12pt7b);
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(colWhite, COL_BG);
@@ -123,26 +124,21 @@ void drawCleanOpelLogo() {
   tft.setTextDatum(TL_DATUM);
 }
 
-// --- ПЛАВНА ПОЯВА ТА ЗАТУХАННЯ В ЧОРНИЙ ЕКРАН (ЧЕРЕЗ ШІМ GPIO 32) ---
 void drawOpelSplash() {
   tft.fillScreen(COL_BG);
   ledcWrite(0, 0);
 
-  // Малюємо чистий білий векторний логотип при вимкненій підсвітці
   drawCleanOpelLogo();
   delay(50);
 
-  // 1. Плавна поява з чорного фону (~0.85 сек)
   for (int step = 0; step <= 35; step++) {
     float k = (float)step / 35.0f;
     ledcWrite(0, (int)(255.0f * k * k));
     delay(24);
   }
 
-  // 2. Пауза у повній яскравості (1.0 сек)
   delay(1000);
 
-  // 3. Плавне затухання в чорний фон (~0.85 сек)
   for (int step = 35; step >= 0; step--) {
     float k = (float)step / 35.0f;
     ledcWrite(0, (int)(255.0f * k * k));
@@ -151,7 +147,7 @@ void drawOpelSplash() {
 
   tft.fillScreen(COL_BG);
   delay(80);
-  ledcWrite(0, 255);
+  ledcWrite(0, lightsOn ? 80 : 255);
 }
 void drawThermometerIcon(int x, int y, uint16_t col) {
   tft.drawRoundRect(x + 3, y, 5, 15, 2, col);
@@ -381,6 +377,7 @@ void readHSCAN() {
   twai_message_t rxMsg;
 
   while (twai_receive(&rxMsg, 0) == ESP_OK) {
+    lastCanActivity = millis(); // Фіксуємо активність моторної шини
     if (rxMsg.rtr) continue;
     uint32_t id = rxMsg.identifier;
     uint8_t len = rxMsg.data_length_code;
@@ -424,6 +421,7 @@ void readLSCAN() {
   unsigned char buf[8];
 
   while (LS_CAN.checkReceive() == CAN_MSGAVAIL) {
+    lastCanActivity = millis(); // Фіксуємо активність салонної шини
     LS_CAN.readMsgBuf(&rxId, &len, buf);
     uint32_t id = rxId & 0x1FFFFFFF;
 
@@ -495,6 +493,7 @@ void readLSCAN() {
 
 void checkHardwareResetButton() {
   if (digitalRead(RESET_BTN_PIN) == LOW) {
+    lastCanActivity = millis(); // Натискання кнопки на приборці також будить дисплей
     if (hwBtnPressStart == 0) {
       hwBtnPressStart = millis();
       hwBtnResetDone = false;
@@ -582,7 +581,6 @@ void drawStaticLayout() {
 void updateValues(bool forceRedraw) {
   char buf[24];
 
-  // Верхня панель: шрифт 18pt для температури ОЖ та вольтажу АКБ
   if (forceRedraw || coolantTemp != prevCoolant) {
     prevCoolant = coolantTemp;
     uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : activeAmber;
@@ -682,7 +680,51 @@ void updateValues(bool forceRedraw) {
 
 void applyBrightnessMode() {
   activeAmber = lightsOn ? COL_AMBER_NITE : COL_AMBER_DAY;
-  ledcWrite(0, lightsOn ? 80 : 255);
+  if (!isSleeping) {
+    ledcWrite(0, lightsOn ? 80 : 255);
+  }
+  drawStaticLayout();
+  updateValues(true);
+}
+
+// --- ПЕРЕХІД У СПЛЯЧИЙ РЕЖИМ (ЕКОНОМІЯ АКБ НА СТОЯНЦІ) ---
+void enterStandbySleep() {
+  if (isSleeping) return;
+  isSleeping = true;
+
+  // 1. Зберігаємо пробіг та паливо у флеш-пам'ять перед сном
+  if (odoDirty) {
+    saveOdoToMemory();
+  }
+
+  // 2. Повністю гасимо підсвітку та переводимо матрицю дисплея в апаратний сон
+  ledcWrite(0, 0);
+  tft.fillScreen(COL_BG);
+  tft.writecommand(0x28); // DISPOFF (вимкнення зображення)
+  delay(20);
+  tft.writecommand(0x10); // SLPIN (сон контролера дисплея ST7789)
+  delay(50);
+
+  // 3. Знижуємо частоту процесора ESP32 до мінімуму (мінімальне споживання струму)
+  setCpuFrequencyMhz(40);
+}
+
+// --- МИТТЄВЕ ПРОБУДЖЕННЯ ПРИ ПОЯВІ СИГНАЛУ В CAN-ШИНІ (ВІДКРИТТЯ ДВЕРЕЙ / КЛЮЧ) ---
+void wakeUpFromStandby() {
+  if (!isSleeping) return;
+  isSleeping = false;
+
+  // 1. Повертаємо повну частоту процесора ESP32 (240 МГц)
+  setCpuFrequencyMhz(240);
+
+  // 2. Виводимо дисплей зі сну
+  tft.writecommand(0x11); // SLPOUT
+  delay(120);
+  tft.writecommand(0x29); // DISPON
+  tft.fillScreen(COL_BG);
+
+  // 3. Показуємо вітальний логотип OPEL ZAFIRA і відкриваємо робочий екран
+  drawOpelSplash();
   drawStaticLayout();
   updateValues(true);
 }
@@ -720,12 +762,30 @@ void setup() {
   }
 
   initHSCAN();
+  lastCanActivity = millis();
 }
 
 void loop() {
+  unsigned long prevActivity = lastCanActivity;
+
   readLSCAN();
   readHSCAN();
   checkHardwareResetButton();
+
+  // Якщо прийшов будь-який сигнал по CAN (відкрили двері, повернули ключ) — миттєво прокидаємось!
+  if (isSleeping && (lastCanActivity != prevActivity)) {
+    wakeUpFromStandby();
+  }
+
+  // Якщо в CAN-шині повна тиша понад 12 секунд (запалювання вимкнено, двері зачинені) — засинаємо!
+  if (!isSleeping && (millis() - lastCanActivity >= CAN_SLEEP_TIMEOUT_MS)) {
+    enterStandbySleep();
+  }
+
+  if (isSleeping) {
+    delay(50); // У режимі сну робимо легку паузу між перевірками CAN-буфера для економії АКБ
+    return;
+  }
 
   if (lightsOn != prevLightsOn) {
     prevLightsOn = lightsOn;
