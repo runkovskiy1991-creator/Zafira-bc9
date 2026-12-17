@@ -19,8 +19,8 @@ const int MCP_CS_PIN = 5;
 const int BL_PIN = 32;
 const int RESET_BTN_PIN = 26;
 
-const gpio_num_t HSCAN_TX_PIN = GPIO_NUM_21;
-const gpio_num_t HSCAN_RX_PIN = GPIO_NUM_22;
+const gpio_num_t HSCAN_TX_PIN = GPIO_NUM_22;
+const gpio_num_t HSCAN_RX_PIN = GPIO_NUM_21;
 
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
