@@ -44,6 +44,7 @@ unsigned long lastBtnToggle = 0;
 
 bool ignitionOn = false;
 bool prevIgnitionOn = false;
+bool splashShownThisTrip = true; // Захист від повторного показу логотипа на ходу
 
 bool lightsOn = false;
 bool lowBeamOn = false;
@@ -71,10 +72,9 @@ unsigned long lastTripCalc = 0;
 unsigned long lastTripSave = 0;
 bool odoDirty = false;
 
-// Чиста синхронізація по трафіку LS-CAN (без штучних миттєвих вимкнень)
 unsigned long lastCanActivity = 0;
 bool isSleeping = false;
-const unsigned long CAN_SLEEP_TIMEOUT_MS = 2500; // Засинає через 2.5 сек після зупинки пакетів у LS-CAN
+const unsigned long CAN_SLEEP_TIMEOUT_MS = 15000; // 15 секунд повної тиші в LS-CAN перед сном
 
 unsigned long hwBtnPressStart = 0;
 bool hwBtnResetDone = false;
@@ -83,10 +83,8 @@ uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
 
-// Комфортна яскравість без стрибків і сліпої темряви
 int getTargetBacklight() {
-  if (!lightsOn) return 255; // Вдень 100% яскравість
-  // Вночі: на мінімумі коліщатка (156 і нижче) -> 90 (35%, добре читається), на максимумі (171+) -> 230 (90%)
+  if (!lightsOn) return 255;
   int clamped = constrain((int)dimmerRaw, 156, 171);
   return map(clamped, 156, 171, 90, 230);
 }
@@ -152,6 +150,7 @@ void drawOpelSplash() {
   tft.fillScreen(COL_BG);
   delay(60);
   ledcWrite(0, maxBl);
+  lastCanActivity = millis();
 }
 void drawThermometerIcon(int x, int y, uint16_t col) {
   tft.drawRoundRect(x + 3, y, 5, 15, 2, col);
@@ -389,6 +388,9 @@ void readLSCAN() {
       case 0x170:
         if (len >= 1) {
           ignitionOn = ((buf[0] & 0x40) != 0);
+          if (!ignitionOn) {
+            splashShownThisTrip = false; // Дозволяємо заставку лише при наступному вмиканні запалювання
+          }
         }
         break;
 
@@ -412,7 +414,6 @@ void readLSCAN() {
         break;
 
       case 0x295:
-        // Приймаємо будь-яке значення димера без обрізання, щоб не було стрибків на мінімумі
         if (len >= 4) {
           dimmerRaw = buf[3];
         }
@@ -640,8 +641,6 @@ void updateValues(bool forceRedraw) {
 void enterStandbySleep() {
   if (isSleeping) return;
   isSleeping = true;
-  ignitionOn = false;
-  prevIgnitionOn = false;
 
   if (odoDirty) {
     saveOdoToMemory();
@@ -673,6 +672,7 @@ void wakeUpQuietly() {
   drawStaticLayout();
   updateValues(true);
   ledcWrite(0, getTargetBacklight());
+  lastCanActivity = millis();
 }
 
 void setup() {
@@ -698,6 +698,7 @@ void setup() {
   delay(80);
 
   drawOpelSplash();
+  splashShownThisTrip = true;
 
   drawStaticLayout();
   updateValues(true);
@@ -716,28 +717,29 @@ void loop() {
   readLSCAN();
   checkHardwareResetButton();
 
-  // 1. Будь-який сигнал по LS-CAN (відкрили авто, відчинили двері, вставили ключ) -> прокидаємось
+  // 1. Будь-який сигнал по LS-CAN -> прокидаємось без повторної заставки
   if (isSleeping && (lastCanActivity != prevActivity)) {
     wakeUpQuietly();
   }
 
-  // 2. Поворот ключа в запалювання -> запускаємо вітальну анімацію OPEL ZAFIRA
-  if (!isSleeping && ignitionOn && !prevIgnitionOn) {
+  // 2. Поворот ключа в запалювання -> запускаємо вітальну анімацію OPEL ZAFIRA лише 1 раз!
+  if (!isSleeping && ignitionOn && !prevIgnitionOn && !splashShownThisTrip) {
+    splashShownThisTrip = true;
     drawOpelSplash();
     drawStaticLayout();
     updateValues(true);
   }
   prevIgnitionOn = ignitionOn;
 
-  // 3. Зміна режиму світла або положення коліщатка димера -> оновлюємо тільки ШІМ підсвітки (без затемнення шрифту)
+  // 3. Зміна режиму світла або положення коліщатка димера -> оновлюємо тільки ШІМ підсвітки
   if (!isSleeping && (lightsOn != prevLightsOn || (lightsOn && dimmerRaw != prevDimmerRaw))) {
     prevLightsOn = lightsOn;
     prevDimmerRaw = dimmerRaw;
     ledcWrite(0, getTargetBacklight());
   }
 
-  // 4. Засинаємо виключно тоді, коли в шині LS-CAN припинилися пакети понад 2.5 секунди
-  if (!isSleeping && (millis() - lastCanActivity >= CAN_SLEEP_TIMEOUT_MS)) {
+  // 4. Засинаємо лише на стоянці (швидкість 0, запалювання вимкнено і в шині LS-CAN тиша понад 15 сек)
+  if (!isSleeping && !ignitionOn && vehicleSpeed == 0 && (millis() - lastCanActivity >= CAN_SLEEP_TIMEOUT_MS)) {
     enterStandbySleep();
   }
 
