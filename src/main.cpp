@@ -7,6 +7,7 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <Update.h>
+#include "driver/twai.h"
 
 TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite numSpr = TFT_eSprite(&tft);
@@ -18,8 +19,15 @@ const int MCP_CS_PIN = 5;
 const int BL_PIN = 32;
 const int RESET_BTN_PIN = 26;
 
+// Піни вбудованого HS-CAN (SN65HVD230)
+const gpio_num_t HSCAN_TX_PIN = GPIO_NUM_21;
+const gpio_num_t HSCAN_RX_PIN = GPIO_NUM_22;
+
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
+bool hsCanReady = false;
+unsigned long lastHsCanPacket = 0;
+int prevHsCanState = -1;
 
 const long INITIAL_TOTAL_ODO = 357537;
 
@@ -27,6 +35,7 @@ const long INITIAL_TOTAL_ODO = 357537;
 #define COL_AMBER      0xD260
 #define COL_RED        0xF800
 #define COL_WIFI_BLUE  0x3DDF
+#define COL_GREEN_OK   0x07E0
 
 int coolantTemp = 0;
 float batteryVolt = 0.0;
@@ -209,6 +218,15 @@ void drawWifiIcon(int x, int y, bool active) {
   tft.drawCircleHelper(x, y + 11, 5, 2, COL_WIFI_BLUE);
   tft.drawCircleHelper(x, y + 11, 8, 1, COL_WIFI_BLUE);
   tft.drawCircleHelper(x, y + 11, 8, 2, COL_WIFI_BLUE);
+}
+
+void drawHsCanBadge(bool active) {
+  tft.fillRect(72, 27, 20, 11, COL_BG);
+  if (!active) return;
+  tft.setTextFont(1);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_GREEN_OK, COL_BG);
+  tft.drawString("HS", 74, 28);
 }
 
 void qrPutFinder(uint8_t m[29][29], int r0, int c0) {
@@ -560,6 +578,38 @@ void stopWifiOta() {
 }
 
 void toggleWifiOta() { if (wifiOtaActive) stopWifiOta(); else startWifiOta(); }
+void initHSCAN() {
+  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_LISTEN_ONLY);
+  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
+  twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+
+  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
+    if (twai_start() == ESP_OK) {
+      hsCanReady = true;
+    }
+  }
+}
+
+void readHSCAN() {
+  if (!hsCanReady) return;
+  twai_message_t msg;
+  while (twai_receive(&msg, 0) == ESP_OK) {
+    lastHsCanPacket = millis();
+    if (msg.extd) continue;
+
+    // Швидкість авто на HS-CAN (500 кбіт/с)
+    if (msg.identifier == 0x108 && msg.data_length_code >= 6) {
+      uint16_t rawSpd = ((uint16_t)msg.data[4] << 8) | msg.data[5];
+      vehicleSpeed = rawSpd / 128;
+    }
+    // Температура ОЖ на HS-CAN (якщо прийшла з двигуна)
+    else if (msg.identifier == 0x145 && msg.data_length_code >= 4) {
+      int t = (int)msg.data[3] - 40;
+      if (t > -30 && t < 150) coolantTemp = t;
+    }
+  }
+}
+
 void readLSCAN() {
   if (!lsCanReady) return;
   long unsigned int rxId;
@@ -573,8 +623,11 @@ void readLSCAN() {
     switch (id) {
       case 0x108:
         if (len >= 6) {
-          uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
-          vehicleSpeed = rawSpd / 128;
+          // Якщо HS-CAN активна — швидкість іде з неї, інакше беремо з LS-CAN
+          if (millis() - lastHsCanPacket > 1000) {
+            uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
+            vehicleSpeed = rawSpd / 128;
+          }
           if (vehicleSpeed >= 5) {
             float estLph = 1.2f + (vehicleSpeed * 0.068f);
             instConsLph = instConsLph * 0.85f + estLph * 0.15f;
@@ -587,7 +640,7 @@ void readLSCAN() {
         }
         break;
       case 0x145:
-        if (len >= 4) {
+        if (len >= 4 && (millis() - lastHsCanPacket > 1000)) {
           int t = (int)buf[3] - 40;
           if (t > -30 && t < 150) coolantTemp = t;
         }
@@ -748,7 +801,12 @@ void updateValues(bool forceRedraw) {
     prevCoolant = coolantTemp;
     uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : COL_AMBER;
     drawThermometerIcon(8, 12, tempCol); sprintf(buf, "%d", coolantTemp);
-    drawSmoothField(26, 6, 68, 32, buf, tempCol, ML_DATUM, 18);
+    drawSmoothField(26, 6, 46, 32, buf, tempCol, ML_DATUM, 18);
+  }
+  int hsActive = (lastHsCanPacket > 0 && (millis() - lastHsCanPacket < 1500)) ? 1 : 0;
+  if (forceRedraw || hsActive != prevHsCanState) {
+    prevHsCanState = hsActive;
+    drawHsCanBadge(hsActive == 1);
   }
   bool wifiChanged = ((int)wifiOtaActive != prevWifiOtaState);
   if (forceRedraw || (int)lowBeamOn != prevLowBeam || wifiChanged) {
@@ -822,16 +880,17 @@ void setup() {
   tft.init(); tft.setRotation(2); tft.fillScreen(COL_BG); delay(80);
   isSleeping = true; tft.writecommand(0x28); delay(20); tft.writecommand(0x10);
   if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) { LS_CAN.setMode(MCP_NORMAL); lsCanReady = true; }
+  initHSCAN();
 }
 
 void loop() {
   uint8_t oldDoors = doorMask;
-  readLSCAN(); checkHardwareResetButton();
+  readHSCAN(); readLSCAN(); checkHardwareResetButton();
   if (wifiOtaActive) { dnsServer.processNextRequest(); otaServer.handleClient(); }
   if (!canSynced) { delay(20); return; }
   unsigned long now = millis();
-  if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
-  if (!ignitionOn && (doorMask != oldDoors)) { doorWakeUntil = now + 4000; if (isSleeping) wakeUpQuietly(); }
+if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
+if (!ignitionOn && (doorMask != oldDoors)) { doorWakeUntil = now + 4000; if (isSleeping) wakeUpQuietly(); }
 if (!ignitionOn && lightsOn && !prevLightsOn) { if (isSleeping) wakeUpQuietly(); }
 prevIgnitionOn = ignitionOn;
 if (ignitionOn || lightsOn || wifiOtaActive || (now < doorWakeUntil)) { if (isSleeping) wakeUpQuietly(); }
