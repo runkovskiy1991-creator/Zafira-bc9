@@ -19,7 +19,6 @@ const int MCP_CS_PIN = 5;
 const int BL_PIN = 32;
 const int RESET_BTN_PIN = 26;
 
-// Піни вбудованого HS-CAN (SN65HVD230)
 const gpio_num_t HSCAN_TX_PIN = GPIO_NUM_21;
 const gpio_num_t HSCAN_RX_PIN = GPIO_NUM_22;
 
@@ -27,6 +26,7 @@ MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 bool hsCanReady = false;
 unsigned long lastHsCanPacket = 0;
+uint32_t hsErrCount = 0;
 int prevHsCanState = -1;
 
 const long INITIAL_TOTAL_ODO = 357537;
@@ -76,6 +76,7 @@ uint8_t prevDimmerRaw = 0xFF;
 
 uint8_t doorMask = 0;
 uint8_t prevDoorMask = 0xFF;
+
 int prevCoolant = -999;
 int prevVoltX10 = -999;
 int prevSpeed   = -999;
@@ -112,33 +113,23 @@ void drawCleanOpelLogo() {
   int cx = 120;
   int cy = 132;
   uint16_t colWhite = 0xFFFF;
-
-  for (int r = 44; r <= 48; r++) {
-    tft.drawCircle(cx, cy, r, colWhite);
-  }
-
+  for (int r = 44; r <= 48; r++) tft.drawCircle(cx, cy, r, colWhite);
   tft.fillTriangle(cx - 66, cy - 8, cx + 22, cy - 11, cx - 12, cy - 1, COL_BG);
   tft.fillTriangle(cx + 66, cy + 8, cx - 22, cy + 11, cx + 12, cy + 1, COL_BG);
-
   tft.fillTriangle(cx - 63, cy - 5, cx + 19, cy - 8,  cx + 12, cy - 2, colWhite);
   tft.fillTriangle(cx - 63, cy - 5, cx + 12, cy - 2,  cx - 63, cy - 2, colWhite);
-
   tft.fillTriangle(cx + 19, cy - 8,  cx + 12, cy - 2,  cx - 19, cy + 8,  colWhite);
   tft.fillTriangle(cx + 12, cy - 2,  cx - 12, cy + 2,  cx - 19, cy + 8,  colWhite);
-
   tft.fillTriangle(cx - 12, cy + 2,  cx + 63, cy + 2,  cx + 63, cy + 5,  colWhite);
   tft.fillTriangle(cx - 19, cy + 8,  cx - 12, cy + 2,  cx + 63, cy + 5,  colWhite);
 
   tft.setFreeFont(&FreeSansBold12pt7b);
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(colWhite, COL_BG);
-
   const char* letters = "ZAFIRA";
-  int startX = cx - 75;
-  int stepX  = 30;
   for (int i = 0; i < 6; i++) {
     char s[2] = { letters[i], '\0' };
-    tft.drawString(s, startX + i * stepX, cy + 78);
+    tft.drawString(s, (cx - 75) + i * 30, cy + 78);
   }
   tft.setTextDatum(TL_DATUM);
 }
@@ -149,17 +140,9 @@ void drawOpelSplash() {
   drawCleanOpelLogo();
   delay(40);
   int maxBl = getTargetBacklight();
-  for (int step = 0; step <= 30; step++) {
-    float k = (float)step / 30.0f;
-    ledcWrite(0, (int)(maxBl * k * k));
-    delay(20);
-  }
+  for (int step = 0; step <= 30; step++) { float k = (float)step / 30.0f; ledcWrite(0, (int)(maxBl * k * k)); delay(20); }
   delay(850);
-  for (int step = 30; step >= 0; step--) {
-    float k = (float)step / 30.0f;
-    ledcWrite(0, (int)(maxBl * k * k));
-    delay(20);
-  }
+  for (int step = 30; step >= 0; step--) { float k = (float)step / 30.0f; ledcWrite(0, (int)(maxBl * k * k)); delay(20); }
   tft.fillScreen(COL_BG);
   delay(60);
   ledcWrite(0, maxBl);
@@ -185,48 +168,33 @@ void drawBatteryIcon(int x, int y, uint16_t col) {
 void drawLowBeamIcon(int x, int y, bool active) {
   tft.fillRect(x - 2, y - 1, 34, 24, COL_BG);
   if (!active) return;
-
-  uint16_t cGlow  = rgb565(0, 48, 16);
-  uint16_t cMain  = rgb565(0, 138, 45);
-  uint16_t cLight = rgb565(55, 175, 85);
-
+  uint16_t cGlow = rgb565(0, 48, 16), cMain = rgb565(0, 138, 45), cLight = rgb565(55, 175, 85);
   tft.fillCircle(x + 19, y + 11, 9, cGlow);
   tft.fillCircle(x + 19, y + 11, 8, cMain);
   tft.fillRect(x + 10, y + 2, 9, 19, COL_BG);
-
   tft.fillRoundRect(x + 16, y + 3, 3, 17, 1, cMain);
-  tft.drawPixel(x + 22, y + 7, cLight);
-  tft.drawPixel(x + 23, y + 8, cLight);
-  tft.drawPixel(x + 23, y + 9, cLight);
-
+  tft.drawPixel(x + 22, y + 7, cLight); tft.drawPixel(x + 23, y + 8, cLight); tft.drawPixel(x + 23, y + 9, cLight);
   for (int i = 0; i < 4; i++) {
-    int yR = y + 3 + i * 4;
-    int yL = yR + 3;
-    tft.drawLine(x + 4, yL - 1, x + 13, yR, cMain);
-    tft.drawLine(x + 4, yL,     x + 13, yR + 1, cMain);
-    tft.drawLine(x + 1, yL,     x + 4,  yL - 1, cGlow);
-    tft.drawLine(x + 1, yL + 1, x + 4,  yL, cGlow);
+    int yR = y + 3 + i * 4, yL = yR + 3;
+    tft.drawLine(x + 4, yL - 1, x + 13, yR, cMain); tft.drawLine(x + 4, yL, x + 13, yR + 1, cMain);
+    tft.drawLine(x + 1, yL, x + 4, yL - 1, cGlow); tft.drawLine(x + 1, yL + 1, x + 4, yL, cGlow);
   }
 }
 
 void drawWifiIcon(int x, int y, bool active) {
   tft.fillRect(x - 10, y - 2, 20, 16, COL_BG);
   if (!active) return;
-
   tft.fillCircle(x, y + 11, 2, COL_WIFI_BLUE);
-  tft.drawCircleHelper(x, y + 11, 5, 1, COL_WIFI_BLUE);
-  tft.drawCircleHelper(x, y + 11, 5, 2, COL_WIFI_BLUE);
-  tft.drawCircleHelper(x, y + 11, 8, 1, COL_WIFI_BLUE);
-  tft.drawCircleHelper(x, y + 11, 8, 2, COL_WIFI_BLUE);
+  tft.drawCircleHelper(x, y + 11, 5, 1, COL_WIFI_BLUE); tft.drawCircleHelper(x, y + 11, 5, 2, COL_WIFI_BLUE);
+  tft.drawCircleHelper(x, y + 11, 8, 1, COL_WIFI_BLUE); tft.drawCircleHelper(x, y + 11, 8, 2, COL_WIFI_BLUE);
 }
 
-void drawHsCanBadge(bool active) {
+void drawHsCanBadge(int state) {
   tft.fillRect(72, 27, 20, 11, COL_BG);
-  if (!active) return;
-  tft.setTextFont(1);
-  tft.setTextSize(1);
-  tft.setTextColor(COL_GREEN_OK, COL_BG);
-  tft.drawString("HS", 74, 28);
+  if (state == 0) return;
+  tft.setTextFont(1); tft.setTextSize(1);
+  if (state == 1) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("HS", 74, 28); }
+  else { tft.setTextColor(COL_RED, COL_BG); tft.drawString("ER", 74, 28); }
 }
 
 void qrPutFinder(uint8_t m[29][29], int r0, int c0) {
@@ -234,102 +202,59 @@ void qrPutFinder(uint8_t m[29][29], int r0, int c0) {
     for (int c = -1; c <= 7; c++) {
       int rr = r0 + r, cc = c0 + c;
       if (rr < 0 || rr >= 29 || cc < 0 || cc >= 29) continue;
-      bool dark = (r >= 0 && r <= 6 && c >= 0 && c <= 6) &&
-                  (r == 0 || r == 6 || c == 0 || c == 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
+      bool dark = (r >= 0 && r <= 6 && c >= 0 && c <= 6) && (r == 0 || r == 6 || c == 0 || c == 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
       m[rr][cc] = dark ? 3 : 2;
     }
   }
 }
 
 void qrPutAlign(uint8_t m[29][29], int r0, int c0) {
-  for (int r = -2; r <= 2; r++) {
-    for (int c = -2; c <= 2; c++) {
-      bool dark = (abs(r) == 2 || abs(c) == 2 || (r == 0 && c == 0));
-      m[r0 + r][c0 + c] = dark ? 3 : 2;
-    }
-  }
+  for (int r = -2; r <= 2; r++)
+    for (int c = -2; c <= 2; c++)
+      m[r0 + r][c0 + c] = (abs(r) == 2 || abs(c) == 2 || (r == 0 && c == 0)) ? 3 : 2;
 }
 
 uint8_t gfMul(uint8_t a, uint8_t b) {
   uint8_t res = 0;
-  while (b) {
-    if (b & 1) res ^= a;
-    a = (a << 1) ^ ((a & 0x80) ? 0x1D : 0);
-    b >>= 1;
-  }
+  while (b) { if (b & 1) res ^= a; a = (a << 1) ^ ((a & 0x80) ? 0x1D : 0); b >>= 1; }
   return res;
 }
+
 void drawWifiQrScreen() {
   tft.fillRect(16, 52, 208, 166, COL_BG);
-
   const char* payload = "WIFI:T:WPA;S:OPEL_ZAFIRA_BC;P:12345678;;";
   int len = strlen(payload);
-
   uint8_t codewords[70] = {0};
   int bitPos = 0;
   auto pushBits = [&](uint32_t val, int bits) {
-    for (int i = bits - 1; i >= 0; i--) {
-      if ((val >> i) & 1) codewords[bitPos >> 3] |= (1 << (7 - (bitPos & 7)));
-      bitPos++;
-    }
+    for (int i = bits - 1; i >= 0; i--) { if ((val >> i) & 1) codewords[bitPos >> 3] |= (1 << (7 - (bitPos & 7))); bitPos++; }
   };
-
-  pushBits(0b0100, 4);
-  pushBits(len, 8);
+  pushBits(0b0100, 4); pushBits(len, 8);
   for (int i = 0; i < len; i++) pushBits((uint8_t)payload[i], 8);
-  pushBits(0, 4);
-  while (bitPos & 7) bitPos++;
-  uint8_t pads[2] = {0xEC, 0x11};
-  int pIdx = 0;
-  while ((bitPos >> 3) < 55) {
-    codewords[bitPos >> 3] = pads[pIdx & 1];
-    bitPos += 8;
-    pIdx++;
-  }
+  pushBits(0, 4); while (bitPos & 7) bitPos++;
+  uint8_t pads[2] = {0xEC, 0x11}; int pIdx = 0;
+  while ((bitPos >> 3) < 55) { codewords[bitPos >> 3] = pads[pIdx & 1]; bitPos += 8; pIdx++; }
 
-  uint8_t gen[16] = {1, 0};
-  uint8_t alpha = 1;
+  uint8_t gen[16] = {1, 0}, alpha = 1;
   for (int i = 0; i < 15; i++) {
-    for (int j = i + 1; j > 0; j--) {
-      gen[j] = gen[j - 1] ^ gfMul(gen[j], alpha);
-    }
-    gen[0] = gfMul(gen[0], alpha);
-    alpha = gfMul(alpha, 2);
+    for (int j = i + 1; j > 0; j--) gen[j] = gen[j - 1] ^ gfMul(gen[j], alpha);
+    gen[0] = gfMul(gen[0], alpha); alpha = gfMul(alpha, 2);
   }
   uint8_t ecc[15] = {0};
   for (int i = 0; i < 55; i++) {
-    uint8_t factor = codewords[i] ^ ecc[0];
-    memmove(ecc, ecc + 1, 14);
-    ecc[14] = 0;
-    for (int j = 0; j < 15; j++) {
-      ecc[j] ^= gfMul(gen[14 - j], factor);
-    }
+    uint8_t factor = codewords[i] ^ ecc[0]; memmove(ecc, ecc + 1, 14); ecc[14] = 0;
+    for (int j = 0; j < 15; j++) ecc[j] ^= gfMul(gen[14 - j], factor);
   }
   memcpy(codewords + 55, ecc, 15);
 
   uint8_t m[29][29] = {{0}};
-  qrPutFinder(m, 0, 0);
-  qrPutFinder(m, 0, 22);
-  qrPutFinder(m, 22, 0);
-  qrPutAlign(m, 22, 22);
-
-  for (int i = 8; i <= 20; i++) {
-    m[6][i] = (i % 2 == 0) ? 3 : 2;
-    m[i][6] = (i % 2 == 0) ? 3 : 2;
-  }
+  qrPutFinder(m, 0, 0); qrPutFinder(m, 0, 22); qrPutFinder(m, 22, 0); qrPutAlign(m, 22, 22);
+  for (int i = 8; i <= 20; i++) { m[6][i] = (i % 2 == 0) ? 3 : 2; m[i][6] = (i % 2 == 0) ? 3 : 2; }
   m[21][8] = 3;
-  for (int i = 0; i < 9; i++) {
-    if (m[8][i] == 0) m[8][i] = 2;
-    if (m[i][8] == 0) m[i][8] = 2;
-  }
-  for (int i = 0; i < 8; i++) {
-    if (m[8][21 + i] == 0) m[8][21 + i] = 2;
-    if (m[21 + i][8] == 0) m[21 + i][8] = 2;
-  }
+  for (int i = 0; i < 9; i++) { if (m[8][i] == 0) m[8][i] = 2; if (m[i][8] == 0) m[i][8] = 2; }
+  for (int i = 0; i < 8; i++) { if (m[8][21 + i] == 0) m[8][21 + i] = 2; if (m[21 + i][8] == 0) m[21 + i][8] = 2; }
 
-  int totalBits = 70 * 8;
-  int bIdx = 0;
-  int dir = -1;
+  int totalBits = 70 * 8, bIdx = 0, dir = -1;
   for (int col = 28; col > 0; col -= 2) {
     if (col == 6) col--;
     for (int step = 0; step < 29; step++) {
@@ -337,11 +262,8 @@ void drawWifiQrScreen() {
       for (int dx = 0; dx < 2; dx++) {
         int c = col - dx;
         if (m[r][c] == 0) {
-          bool bit = false;
-          if (bIdx < totalBits) {
-            bit = (codewords[bIdx >> 3] >> (7 - (bIdx & 7))) & 1;
-            bIdx++;
-          }
+          bool bit = (bIdx < totalBits) ? ((codewords[bIdx >> 3] >> (7 - (bIdx & 7))) & 1) : false;
+          if (bIdx < totalBits) bIdx++;
           if ((r + c) % 2 == 0) bit = !bit;
           m[r][c] = bit ? 1 : 0;
         }
@@ -355,49 +277,27 @@ void drawWifiQrScreen() {
   int fCoords2[15][2] = {{28,8},{27,8},{26,8},{25,8},{24,8},{23,8},{22,8},{8,21},{8,22},{8,23},{8,24},{8,25},{8,26},{8,27},{8,28}};
   for (int i = 0; i < 15; i++) {
     uint8_t v = ((fmt >> (14 - i)) & 1) ? 3 : 2;
-    m[fCoords1[i][0]][fCoords1[i][1]] = v;
-    m[fCoords2[i][0]][fCoords2[i][1]] = v;
+    m[fCoords1[i][0]][fCoords1[i][1]] = v; m[fCoords2[i][0]][fCoords2[i][1]] = v;
   }
 
-  int scale = 4;
-  int qrSize = 29 * scale;
-  int pad = 6;
-  int boxSize = qrSize + pad * 2;
-  int x0 = (240 - boxSize) / 2;
-  int y0 = 56;
-
+  int scale = 4, pad = 6, boxSize = 29 * scale + pad * 2, x0 = (240 - boxSize) / 2, y0 = 56;
   tft.fillRoundRect(x0, y0, boxSize, boxSize, 4, 0xFFFF);
-  for (int r = 0; r < 29; r++) {
-    for (int c = 0; c < 29; c++) {
-      if (m[r][c] & 1) {
-        tft.fillRect(x0 + pad + c * scale, y0 + pad + r * scale, scale, scale, 0x0000);
-      }
-    }
-  }
+  for (int r = 0; r < 29; r++)
+    for (int c = 0; c < 29; c++)
+      if (m[r][c] & 1) tft.fillRect(x0 + pad + c * scale, y0 + pad + r * scale, scale, scale, 0x0000);
 
-  tft.setTextFont(1);
-  tft.setTextSize(1);
-  tft.setTextDatum(MC_DATUM);
-  tft.setTextColor(COL_WIFI_BLUE, COL_BG);
-  tft.drawString("WI-FI: OPEL_ZAFIRA_BC", 120, 194);
-  tft.setTextColor(COL_AMBER, COL_BG);
-  tft.drawString("192.168.4.1", 120, 207);
+  tft.setTextFont(1); tft.setTextSize(1); tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(COL_WIFI_BLUE, COL_BG); tft.drawString("WI-FI: OPEL_ZAFIRA_BC", 120, 194);
+  tft.setTextColor(COL_AMBER, COL_BG); tft.drawString("192.168.4.1", 120, 207);
   tft.setTextDatum(TL_DATUM);
 }
+
 void drawGradientLine(int yBase) {
-  int thickness = 5;
-  int xStart = 10;
-  int xEnd = 230;
-  int center = 120;
-  int halfWidth = (xEnd - xStart) / 2;
-
-  for (int x = xStart; x <= xEnd; x++) {
-    float dist = (float)abs(x - center) / (float)halfWidth;
-    uint8_t red5Bit = (uint8_t)(31.0 * (1.0 - 0.84 * dist * dist));
-    uint16_t col = (red5Bit << 11);
-
-    for (int t = 0; t < thickness; t++) {
-      if ((x == xStart || x == xEnd) && (t == 0 || t == thickness - 1)) continue;
+  for (int x = 10; x <= 230; x++) {
+    float dist = (float)abs(x - 120) / 110.0f;
+    uint16_t col = ((uint8_t)(31.0 * (1.0 - 0.84 * dist * dist)) << 11);
+    for (int t = 0; t < 5; t++) {
+      if ((x == 10 || x == 230) && (t == 0 || t == 4)) continue;
       tft.drawPixel(x, yBase + t, col);
     }
   }
@@ -405,106 +305,38 @@ void drawGradientLine(int yBase) {
 
 void drawCarDoors(uint8_t mask) {
   tft.fillRect(16, 52, 208, 166, COL_BG);
-  int cx = 120;
-  int y0 = 56;
-
+  int cx = 120, y0 = 56;
   for (int dy = 0; dy <= 148; dy++) {
-    float halfW = 0.0f;
-    if (dy < 26) {
-      float u = (float)dy / 26.0f;
-      halfW = 26.5f * sqrtf(1.0f - (1.0f - u) * (1.0f - u) * 0.85f);
-    } else if (dy <= 132) {
-      halfW = 26.5f + 1.0f * ((float)(dy - 26) / 106.0f);
-    } else {
-      float u = (float)(dy - 132) / 16.0f;
-      halfW = 27.5f * sqrtf(fmaxf(0.0f, 1.0f - u * u * 0.78f));
-    }
-
-    int wInt = (int)(halfW + 0.5f);
-    int y = y0 + dy;
-
+    float halfW = (dy < 26) ? (26.5f * sqrtf(1.0f - powf(1.0f - dy / 26.0f, 2) * 0.85f))
+                : (dy <= 132) ? (26.5f + (dy - 26) / 106.0f)
+                : (27.5f * sqrtf(fmaxf(0.0f, 1.0f - powf((dy - 132) / 16.0f, 2) * 0.78f)));
+    int wInt = (int)(halfW + 0.5f), y = y0 + dy;
     for (int dx = -wInt; dx <= wInt; dx++) {
-      float nx = (wInt > 0) ? ((float)abs(dx) / halfW) : 0.0f;
-      float shade = 1.0f - 0.40f * nx * nx;
-      uint8_t r = (uint8_t)(162.0f * shade);
-      uint8_t g = (uint8_t)(172.0f * shade);
-      uint8_t b = (uint8_t)(184.0f * shade);
-
+      float nx = (wInt > 0) ? ((float)abs(dx) / halfW) : 0.0f, shade = 1.0f - 0.40f * nx * nx;
+      uint8_t r = 162 * shade, g = 172 * shade, b = 184 * shade;
       if (dy >= 1 && dy <= 3 && abs(dx) <= 13) { r = 225; g = 230; b = 235; }
       if (dy >= 1 && dy <= 4 && abs(dx) <= 2)  { r = 245; g = 248; b = 252; }
       if (dy >= 5 && dy <= 18 && nx > 0.66f && nx < 0.94f) { r = 242; g = 245; b = 250; }
-
-      float glassTopY = 29.0f + 4.5f * (nx * nx * 2.2f);
-      float glassBotY = 56.0f - 2.0f * (nx * nx * 2.0f);
-      float glassHalfW = 21.5f - (dy - 29) * 0.09f;
-      if (dy >= (int)glassTopY && dy <= (int)glassBotY && abs(dx) <= (int)glassHalfW) {
-        r = 14; g = 16; b = 20;
-        if (dy >= 31 && dy <= 33 && abs(dx) <= 14) { r = 42; g = 46; b = 52; }
-      }
-
-      float roofHalfW = 19.0f - ((float)(dy - 56) / 75.0f) * 3.5f;
-      if (dy >= 56 && dy <= 131 && abs(dx) <= (int)roofHalfW) {
-        if (abs(dx) >= (int)roofHalfW - 1) { r = 82; g = 92; b = 104; }
-        else { r = 172; g = 180; b = 190; }
-      }
-
-      if (dy >= 45 && dy <= 131 && abs(dx) >= (int)(roofHalfW + 1) && abs(dx) <= (int)(halfW - 2)) {
-        if (!((dy >= 76 && dy <= 78) || (dy >= 107 && dy <= 109))) {
-          r = 14; g = 16; b = 20;
-        }
-      }
-
+      float gTop = 29.0f + 4.5f * (nx * nx * 2.2f), gBot = 56.0f - 2.0f * (nx * nx * 2.0f), gW = 21.5f - (dy - 29) * 0.09f;
+      if (dy >= (int)gTop && dy <= (int)gBot && abs(dx) <= (int)gW) { r = 14; g = 16; b = 20; if (dy >= 31 && dy <= 33 && abs(dx) <= 14) { r = 42; g = 46; b = 52; } }
+      float rW = 19.0f - ((float)(dy - 56) / 75.0f) * 3.5f;
+      if (dy >= 56 && dy <= 131 && abs(dx) <= (int)rW) { if (abs(dx) >= (int)rW - 1) { r = 82; g = 92; b = 104; } else { r = 172; g = 180; b = 190; } }
+      if (dy >= 45 && dy <= 131 && abs(dx) >= (int)(rW + 1) && abs(dx) <= (int)(halfW - 2) && !((dy >= 76 && dy <= 78) || (dy >= 107 && dy <= 109))) { r = 14; g = 16; b = 20; }
       if (dy >= 132 && dy <= 133 && abs(dx) <= 6) { r = 230; g = 25; b = 25; }
-      float rearGlassW = 16.0f + (dy - 134) * 0.45f;
-      if (dy >= 134 && dy <= 143 && abs(dx) <= (int)rearGlassW) { r = 14; g = 16; b = 20; }
+      if (dy >= 134 && dy <= 143 && abs(dx) <= (int)(16.0f + (dy - 134) * 0.45f)) { r = 14; g = 16; b = 20; }
       if (dy >= 138 && dy <= 145 && nx > 0.72f) { r = 215; g = 22; b = 22; }
-
       tft.drawPixel(cx + dx, y, rgb565(r, g, b));
     }
   }
-
   tft.drawFastVLine(cx, y0 + 126, 5, rgb565(16, 18, 22));
-  uint16_t cMir  = rgb565(132, 142, 154);
-  uint16_t cMirD = rgb565(82, 92, 104);
-  tft.drawLine(cx - 26, y0 + 42, cx - 32, y0 + 43, cMirD);
-  tft.fillTriangle(cx - 30, y0 + 42, cx - 38, y0 + 44, cx - 37, y0 + 46, cMir);
-  tft.drawLine(cx + 26, y0 + 42, cx + 32, y0 + 43, cMirD);
-  tft.fillTriangle(cx + 30, y0 + 42, cx + 38, y0 + 44, cx + 37, y0 + 46, cMir);
-
-  bool dFL = (mask & 0x40);
-  bool dRL = (mask & 0x20);
-  bool dFR = (mask & 0x10);
-  bool dRR = (mask & 0x08) || (mask & 0x02) || (mask & 0x01);
-  bool dTrunk = (mask & 0x04);
-
-  if (dFL) {
-    tft.fillRect(cx - 29, y0 + 48, 5, 30, COL_BG);
-    for (int w = 0; w < 4; w++) tft.drawLine(cx - 27, y0 + 48 + w, cx - 60, y0 + 72 + w, COL_RED);
-    tft.drawLine(cx - 60, y0 + 72, cx - 60, y0 + 76, COL_RED);
-  }
-  if (dFR) {
-    tft.fillRect(cx + 25, y0 + 48, 5, 30, COL_BG);
-    for (int w = 0; w < 4; w++) tft.drawLine(cx + 27, y0 + 48 + w, cx + 60, y0 + 72 + w, COL_RED);
-    tft.drawLine(cx + 60, y0 + 72, cx + 60, y0 + 76, COL_RED);
-  }
-  if (dRL) {
-    tft.fillRect(cx - 29, y0 + 80, 5, 29, COL_BG);
-    for (int w = 0; w < 4; w++) tft.drawLine(cx - 27, y0 + 80 + w, cx - 58, y0 + 104 + w, COL_RED);
-    tft.drawLine(cx - 58, y0 + 104, cx - 58, y0 + 108, COL_RED);
-  }
-  if (dRR) {
-    tft.fillRect(cx + 25, y0 + 80, 5, 29, COL_BG);
-    for (int w = 0; w < 4; w++) tft.drawLine(cx + 27, y0 + 80 + w, cx + 58, y0 + 104 + w, COL_RED);
-    tft.drawLine(cx + 58, y0 + 104, cx + 58, y0 + 108, COL_RED);
-  }
-  if (dTrunk) {
-    tft.fillRect(cx - 20, y0 + 144, 40, 5, COL_BG);
-    for (int w = 0; w < 3; w++) {
-      tft.drawLine(cx - 18, y0 + 133 + w, cx - 23, y0 + 154 + w, COL_RED);
-      tft.drawLine(cx + 18, y0 + 133 + w, cx + 23, y0 + 154 + w, COL_RED);
-      tft.drawLine(cx - 23, y0 + 154 + w, cx + 23, y0 + 154 + w, COL_RED);
-    }
-  }
+  uint16_t cMir = rgb565(132, 142, 154), cMirD = rgb565(82, 92, 104);
+  tft.drawLine(cx - 26, y0 + 42, cx - 32, y0 + 43, cMirD); tft.fillTriangle(cx - 30, y0 + 42, cx - 38, y0 + 44, cx - 37, y0 + 46, cMir);
+  tft.drawLine(cx + 26, y0 + 42, cx + 32, y0 + 43, cMirD); tft.fillTriangle(cx + 30, y0 + 42, cx + 38, y0 + 44, cx + 37, y0 + 46, cMir);
+  if (mask & 0x40) { tft.fillRect(cx - 29, y0 + 48, 5, 30, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx - 27, y0 + 48 + w, cx - 60, y0 + 72 + w, COL_RED); tft.drawLine(cx - 60, y0 + 72, cx - 60, y0 + 76, COL_RED); }
+  if (mask & 0x10) { tft.fillRect(cx + 25, y0 + 48, 5, 30, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx + 27, y0 + 48 + w, cx + 60, y0 + 72 + w, COL_RED); tft.drawLine(cx + 60, y0 + 72, cx + 60, y0 + 76, COL_RED); }
+  if (mask & 0x20) { tft.fillRect(cx - 29, y0 + 80, 5, 29, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx - 27, y0 + 80 + w, cx - 58, y0 + 104 + w, COL_RED); tft.drawLine(cx - 58, y0 + 104, cx - 58, y0 + 108, COL_RED); }
+  if (mask & 0x0B) { tft.fillRect(cx + 25, y0 + 80, 5, 29, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx + 27, y0 + 80 + w, cx + 58, y0 + 104 + w, COL_RED); tft.drawLine(cx + 58, y0 + 104, cx + 58, y0 + 108, COL_RED); }
+  if (mask & 0x04) { tft.fillRect(cx - 20, y0 + 144, 40, 5, COL_BG); for (int w = 0; w < 3; w++) { tft.drawLine(cx - 18, y0 + 133 + w, cx - 23, y0 + 154 + w, COL_RED); tft.drawLine(cx + 18, y0 + 133 + w, cx + 23, y0 + 154 + w, COL_RED); tft.drawLine(cx - 23, y0 + 154 + w, cx + 23, y0 + 154 + w, COL_RED); } }
 }
 void saveOdoToMemory() {
   prefs.putFloat("tripOdo", tripOdo);
@@ -516,12 +348,8 @@ void saveOdoToMemory() {
 }
 
 void resetTripCounter() {
-  tripOdo = 0.0f;
-  usedFuelLiters = 0.0;
-  avgConsumption = 7.8f;
-  prevTripX10 = -999;
-  prevUsedX10 = -999;
-  prevAvgConsX10 = -999;
+  tripOdo = 0.0f; usedFuelLiters = 0.0; avgConsumption = 7.8f;
+  prevTripX10 = -999; prevUsedX10 = -999; prevAvgConsX10 = -999;
   saveOdoToMemory();
 }
 
@@ -540,12 +368,7 @@ String getOtaPageHtml() {
 
 void handleOtaRoot() { otaServer.send(200, "text/html", getOtaPageHtml()); }
 void handleOtaNotFound() { otaServer.sendHeader("Location", "http://192.168.4", true); otaServer.send(302, "text/plain", ""); }
-void handleOtaDone() {
-  otaServer.sendHeader("Connection", "close");
-  otaServer.send(200, "text/plain", Update.hasError() ? "ERROR" : "OK! Rebooting...");
-  delay(600);
-  ESP.restart();
-}
+void handleOtaDone() { otaServer.sendHeader("Connection", "close"); otaServer.send(200, "text/plain", Update.hasError() ? "ERROR" : "OK! Rebooting..."); delay(600); ESP.restart(); }
 void handleOtaUpload() {
   HTTPUpload& upload = otaServer.upload();
   if (upload.status == UPLOAD_FILE_START) Update.begin(UPDATE_SIZE_UNKNOWN);
@@ -570,63 +393,122 @@ void startWifiOta() {
 
 void stopWifiOta() {
   if (!wifiOtaActive) return;
-  wifiOtaActive = false;
-  dnsServer.stop();
-  otaServer.stop();
-  WiFi.softAPdisconnect(true);
-  WiFi.mode(WIFI_OFF);
+  wifiOtaActive = false; dnsServer.stop(); otaServer.stop(); WiFi.softAPdisconnect(true); WiFi.mode(WIFI_OFF);
 }
 
 void toggleWifiOta() { if (wifiOtaActive) stopWifiOta(); else startWifiOta(); }
-uint32_t hsErrCount = 0;
 
 void initHSCAN() {
   twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_NORMAL);
   twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
   twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
-
   if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
-    if (twai_start() == ESP_OK) {
-      hsCanReady = true;
-    }
+    if (twai_start() == ESP_OK) hsCanReady = true;
   }
 }
 
 void readHSCAN() {
   if (!hsCanReady) return;
-
   twai_status_info_t status;
   if (twai_get_status_info(&status) == ESP_OK) {
     hsErrCount = status.bus_error_count + status.rx_missed_count;
-    if (status.state == TWAI_STATE_BUS_OFF) {
-      twai_initiate_recovery();
-    } else if (status.state == TWAI_STATE_STOPPED) {
-      twai_start();
-    }
+    if (status.state == TWAI_STATE_BUS_OFF) twai_initiate_recovery();
+    else if (status.state == TWAI_STATE_STOPPED) twai_start();
   }
-
   twai_message_t msg;
   while (twai_receive(&msg, 0) == ESP_OK) {
     lastHsCanPacket = millis();
     if (msg.extd) continue;
-
     if (msg.identifier == 0x108 && msg.data_length_code >= 6) {
       uint16_t rawSpd = ((uint16_t)msg.data[4] << 8) | msg.data[5];
       vehicleSpeed = rawSpd / 128;
-    }
-    else if (msg.identifier == 0x145 && msg.data_length_code >= 4) {
+    } else if (msg.identifier == 0x145 && msg.data_length_code >= 4) {
       int t = (int)msg.data[3] - 40;
       if (t > -30 && t < 150) coolantTemp = t;
     }
   }
+}
+
+void readLSCAN() {
+  if (!lsCanReady) return;
+  long unsigned int rxId;
+  unsigned char len = 0, buf[8];
+  while (LS_CAN.checkReceive() == CAN_MSGAVAIL) {
+    LS_CAN.readMsgBuf(&rxId, &len, buf);
+    uint32_t id = rxId & 0x1FFFFFFF;
+    switch (id) {
+      case 0x108:
+        if (len >= 6) {
+          if (millis() - lastHsCanPacket > 1000) {
+            uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
+            vehicleSpeed = rawSpd / 128;
+          }
+          if (vehicleSpeed >= 5) {
+            float estLph = 1.2f + (vehicleSpeed * 0.068f);
+            instConsLph = instConsLph * 0.85f + estLph * 0.15f;
+            float curL100 = (instConsLph / (float)vehicleSpeed) * 100.0f;
+            instConsL100 = instConsL100 * 0.85f + curL100 * 0.15f;
+            avgConsumption = avgConsumption * 0.995f + curL100 * 0.005f;
+          } else instConsLph = 0.8f;
+        }
+        break;
+      case 0x145:
+        if (len >= 4 && (millis() - lastHsCanPacket > 1000)) {
+          int t = (int)buf[3] - 40;
+          if (t > -30 && t < 150) coolantTemp = t;
+        }
+        break;
+      case 0x170:
+        if (len >= 1) { ignitionOn = ((buf[0] & 0x04) != 0); canSynced = true; }
+        break;
+      case 0x175:
+        if (len >= 6) {
+          bool phonePressed = ((buf[5] & 0x50) == 0x50);
+          if (phonePressed) {
+            if (!phoneBtnPressed) { phoneBtnPressed = true; phoneBtnDownMs = millis(); phoneLongHandled = false; }
+            else if (!phoneLongHandled && (millis() - phoneBtnDownMs >= 5000)) { phoneLongHandled = true; toggleWifiOta(); }
+          } else if (phoneBtnPressed) {
+            if (!phoneLongHandled && (millis() - phoneBtnDownMs >= 50) && !wifiOtaActive) centerPage = (centerPage + 1) % 2;
+            phoneBtnPressed = false;
+          }
+        }
+        break;
+      case 0x230:
+        if (len >= 3) { doorMask = buf[2] & 0x7F; canSynced = true; }
+        break;
+      case 0x295:
+        if (len >= 4) dimmerRaw = buf[3];
+        break;
+      case 0x305:
+        if (len >= 3) { lightsOn = ((buf[2] & 0xE0) != 0); lowBeamOn = ((buf[2] & 0x80) != 0); canSynced = true; }
+        break;
+      case 0x375:
+        if (len >= 2 && buf[0] == 0x00 && buf[1] >= 10 && buf[1] <= 165) {
+          float rawLiters = buf[1] / 2.7f;
+          if (!fuelInitialized) { fuelLiters = rawLiters; fuelInitialized = true; }
+          else if (fabsf(rawLiters - fuelLiters) < 12.0f) fuelLiters = fuelLiters * 0.96f + rawLiters * 0.04f;
+        }
+        break;
+      case 0x500:
+        if (len >= 2 && buf[1] > 60 && buf[1] < 140) batteryVolt = buf[1] * 0.128f;
+        break;
+    }
+  }
+}
+
+void checkHardwareResetButton() {
+  if (digitalRead(RESET_BTN_PIN) == LOW) {
+    doorWakeUntil = millis() + 4000;
+    if (hwBtnPressStart == 0) { hwBtnPressStart = millis(); hwBtnResetDone = false; }
+    else if (!hwBtnResetDone && (millis() - hwBtnPressStart >= 1500)) { hwBtnResetDone = true; resetTripCounter(); }
+  } else { hwBtnPressStart = 0; hwBtnResetDone = false; }
 }
 const uint8_t OPC_DIGIT_MAP[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
 
 void drawBevelHSeg(TFT_eSprite& spr, int x, int y, int len, int th, uint16_t col) {
   int half = th / 2;
   for (int row = 0; row < th; row++) {
-    int inset = abs(row - half);
-    int w = len - 2 * inset;
+    int inset = abs(row - half), w = len - 2 * inset;
     if (w > 0) spr.drawFastHLine(x + inset, y + row, w, col);
   }
 }
@@ -634,8 +516,7 @@ void drawBevelHSeg(TFT_eSprite& spr, int x, int y, int len, int th, uint16_t col
 void drawBevelVSeg(TFT_eSprite& spr, int x, int y, int len, int th, uint16_t col) {
   int half = th / 2;
   for (int colIdx = 0; colIdx < th; colIdx++) {
-    int inset = abs(colIdx - half);
-    int h = len - 2 * inset;
+    int inset = abs(colIdx - half), h = len - 2 * inset;
     if (h > 0) spr.drawFastVLine(x + colIdx, y + inset, h, col);
   }
 }
@@ -644,30 +525,19 @@ void drawOpcGlyph(TFT_eSprite& spr, char ch, int x, int y, int gw, int gh, int t
   if (ch == '.') { spr.fillRect(x, y + gh - th, th, th, col); return; }
   if (ch == '-') { drawBevelHSeg(spr, x + 2, y + (gh - th) / 2, gw - 4, th, col); return; }
   if (ch == 'k') {
-    int midY = y + gh / 2;
-    spr.fillRect(x, y + 3, th, gh - 3, col);
-    for (int i = 0; i < th; i++) {
-      spr.drawLine(x + th, midY - 1 + i, x + gw - 1, y + 5 + i, col);
-      spr.drawLine(x + th, midY - 1 + i, x + gw - 1, y + gh - th + i, col);
-    }
+    int midY = y + gh / 2; spr.fillRect(x, y + 3, th, gh - 3, col);
+    for (int i = 0; i < th; i++) { spr.drawLine(x + th, midY - 1 + i, x + gw - 1, y + 5 + i, col); spr.drawLine(x + th, midY - 1 + i, x + gw - 1, y + gh - th + i, col); }
     return;
   }
   if (ch == 'm') {
-    int topY = y + gh / 3;
-    int h = gh - gh / 3;
-    spr.fillRect(x, topY, th, h, col);
-    spr.fillRect(x + (gw - th) / 2, topY + 2, th, h - 2, col);
-    spr.fillRect(x + gw - th, topY + 2, th, h - 2, col);
-    spr.fillRect(x, topY, gw - 1, th, col);
+    int topY = y + gh / 3, h = gh - gh / 3;
+    spr.fillRect(x, topY, th, h, col); spr.fillRect(x + (gw - th) / 2, topY + 2, th, h - 2, col);
+    spr.fillRect(x + gw - th, topY + 2, th, h - 2, col); spr.fillRect(x, topY, gw - 1, th, col);
     return;
   }
   if (ch < '0' || ch > '9') return;
-
   uint8_t mask = OPC_DIGIT_MAP[ch - '0'];
-  int midY = y + (gh / 2) - th / 2;
-  int vLenTop = midY - y - 1;
-  int vLenBot = (y + gh - th) - midY - 1;
-
+  int midY = y + (gh / 2) - th / 2, vLenTop = midY - y - 1, vLenBot = (y + gh - th) - midY - 1;
   if (mask & 0x01) drawBevelHSeg(spr, x + 1, y, gw - 2, th, col);
   if (mask & 0x02) drawBevelVSeg(spr, x + gw - th, y + 1, vLenTop, th, col);
   if (mask & 0x04) drawBevelVSeg(spr, x + gw - th, midY + 1, vLenBot, th, col);
@@ -678,36 +548,26 @@ void drawOpcGlyph(TFT_eSprite& spr, char ch, int x, int y, int gw, int gh, int t
 }
 
 void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t color, uint8_t datum, int fontSize) {
-  numSpr.createSprite(w, h);
-  numSpr.fillSprite(COL_BG);
+  numSpr.createSprite(w, h); numSpr.fillSprite(COL_BG);
   int gw = (fontSize == 8) ? 42 : ((fontSize == 18) ? 16 : ((fontSize == 9) ? 10 : 13));
   int gh = (fontSize == 8) ? 74 : ((fontSize == 18) ? 26 : ((fontSize == 9) ? 16 : 21));
   int th = (fontSize == 8) ? 9 : ((fontSize == 18) ? 4 : ((fontSize == 9) ? 2 : 3));
   int gap = (fontSize == 8) ? 8 : ((fontSize == 18) ? 4 : 3);
-
-  int len = strlen(text);
-  int totalW = 0;
+  int len = strlen(text), totalW = 0;
+  for (int i = 0; i < len; i++) { char c = text[i]; totalW += ((c == '.') ? (th + 1) : ((c == ' ') ? (gw / 2) : gw)) + ((i < len - 1) ? gap : 0); }
+  int curX = (datum == MC_DATUM) ? ((w - totalW) / 2) : ((datum == MR_DATUM) ? (w - totalW) : 0), curY = (h - gh) / 2;
   for (int i = 0; i < len; i++) {
-    char c = text[i];
-    totalW += ((c == '.') ? (th + 1) : ((c == ' ') ? (gw / 2) : gw)) + ((i < len - 1) ? gap : 0);
-  }
-  int curX = (datum == MC_DATUM) ? ((w - totalW) / 2) : ((datum == MR_DATUM) ? (w - totalW) : 0);
-  int curY = (h - gh) / 2;
-  for (int i = 0; i < len; i++) {
-    char c = text[i];
-    int cw = (c == '.') ? (th + 1) : ((c == ' ') ? (gw / 2) : gw);
+    char c = text[i]; int cw = (c == '.') ? (th + 1) : ((c == ' ') ? (gw / 2) : gw);
     if (c != ' ') drawOpcGlyph(numSpr, c, curX, curY, cw, gh, th, color);
     curX += cw + gap;
   }
-  numSpr.pushSprite(x, y);
-  numSpr.deleteSprite();
+  numSpr.pushSprite(x, y); numSpr.deleteSprite();
 }
 
 void setupCenterArea() {
   tft.fillRect(16, 52, 208, 166, COL_BG);
   if (wifiOtaActive) { drawWifiQrScreen(); return; }
   if (doorMask != 0) { drawCarDoors(doorMask); return; }
-
   if (centerPage == 0) {
     tft.setTextDatum(MC_DATUM); tft.setFreeFont(&FreeSansBold9pt7b); tft.setTextColor(COL_AMBER, COL_BG);
     tft.drawString("km/h", 120, 196); tft.setTextDatum(TL_DATUM); prevSpeed = -999;
@@ -733,11 +593,8 @@ void updateValues(bool forceRedraw) {
     drawThermometerIcon(8, 12, tempCol); sprintf(buf, "%d", coolantTemp);
     drawSmoothField(26, 6, 46, 32, buf, tempCol, ML_DATUM, 18);
   }
-  int hsActive = (lastHsCanPacket > 0 && (millis() - lastHsCanPacket < 1500)) ? 1 : 0;
-  if (forceRedraw || hsActive != prevHsCanState) {
-    prevHsCanState = hsActive;
-    drawHsCanBadge(hsActive == 1);
-  }
+  int hsState = (lastHsCanPacket > 0 && (millis() - lastHsCanPacket < 1500)) ? 1 : ((hsErrCount > 0) ? 2 : 0);
+  if (forceRedraw || hsState != prevHsCanState) { prevHsCanState = hsState; drawHsCanBadge(hsState); }
   bool wifiChanged = ((int)wifiOtaActive != prevWifiOtaState);
   if (forceRedraw || (int)lowBeamOn != prevLowBeam || wifiChanged) {
     prevLowBeam = (int)lowBeamOn; prevWifiOtaState = (int)wifiOtaActive;
@@ -819,7 +676,7 @@ void loop() {
   if (wifiOtaActive) { dnsServer.processNextRequest(); otaServer.handleClient(); }
   if (!canSynced) { delay(20); return; }
   unsigned long now = millis();
-if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
+  if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
 if (!ignitionOn && (doorMask != oldDoors)) { doorWakeUntil = now + 4000; if (isSleeping) wakeUpQuietly(); }
 if (!ignitionOn && lightsOn && !prevLightsOn) { if (isSleeping) wakeUpQuietly(); }
 prevIgnitionOn = ignitionOn;
