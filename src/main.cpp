@@ -18,8 +18,7 @@ bool lsCanReady = false;
 const long INITIAL_TOTAL_ODO = 357537;
 
 #define COL_BG         0x0000
-#define COL_AMBER_DAY  0xD260
-#define COL_AMBER_NITE 0x7920
+#define COL_AMBER      0xD260
 #define COL_RED        0xF800
 
 int coolantTemp = 0;
@@ -43,11 +42,8 @@ int prevCenterPage = -1;
 bool phoneBtnPressed = false;
 unsigned long lastBtnToggle = 0;
 
-uint8_t keyStateByte = 0x00;
 bool ignitionOn = false;
 bool prevIgnitionOn = false;
-bool keyInserted = false;
-bool prevKeyInserted = false;
 
 bool lightsOn = false;
 bool lowBeamOn = false;
@@ -55,7 +51,6 @@ bool prevLightsOn = false;
 int prevLowBeam = -1;
 uint8_t dimmerRaw = 165;
 uint8_t prevDimmerRaw = 0xFF;
-uint16_t activeAmber = COL_AMBER_DAY;
 
 uint8_t doorMask = 0;
 uint8_t prevDoorMask = 0xFF;
@@ -76,11 +71,10 @@ unsigned long lastTripCalc = 0;
 unsigned long lastTripSave = 0;
 bool odoDirty = false;
 
+// Чиста синхронізація по трафіку LS-CAN (без штучних миттєвих вимкнень)
 unsigned long lastCanActivity = 0;
-unsigned long keyInAccStart = 0;
 bool isSleeping = false;
-const unsigned long KEY_ACC_TIMEOUT_MS = 20000;
-const unsigned long CAN_SLEEP_TIMEOUT_MS = 20000;
+const unsigned long CAN_SLEEP_TIMEOUT_MS = 2500; // Засинає через 2.5 сек після зупинки пакетів у LS-CAN
 
 unsigned long hwBtnPressStart = 0;
 bool hwBtnResetDone = false;
@@ -89,10 +83,12 @@ uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
 
+// Комфортна яскравість без стрибків і сліпої темряви
 int getTargetBacklight() {
-  if (!lightsOn) return 255;
+  if (!lightsOn) return 255; // Вдень 100% яскравість
+  // Вночі: на мінімумі коліщатка (156 і нижче) -> 90 (35%, добре читається), на максимумі (171+) -> 230 (90%)
   int clamped = constrain((int)dimmerRaw, 156, 171);
-  return map(clamped, 156, 171, 15, 220);
+  return map(clamped, 156, 171, 90, 230);
 }
 
 void drawCleanOpelLogo() {
@@ -392,9 +388,7 @@ void readLSCAN() {
 
       case 0x170:
         if (len >= 1) {
-          keyStateByte = buf[0];
           ignitionOn = ((buf[0] & 0x40) != 0);
-          keyInserted = ((buf[0] & 0x10) != 0);
         }
         break;
 
@@ -418,7 +412,8 @@ void readLSCAN() {
         break;
 
       case 0x295:
-        if (len >= 4 && buf[3] >= 120) {
+        // Приймаємо будь-яке значення димера без обрізання, щоб не було стрибків на мінімумі
+        if (len >= 4) {
           dimmerRaw = buf[3];
         }
         break;
@@ -504,25 +499,25 @@ void setupCenterArea() {
   if (centerPage == 0) {
     tft.setTextDatum(MC_DATUM);
     tft.setFreeFont(&FreeSansBold9pt7b);
-    tft.setTextColor(activeAmber, COL_BG);
+    tft.setTextColor(COL_AMBER, COL_BG);
     tft.drawString("km/h", 120, 196);
     tft.setTextDatum(TL_DATUM);
     prevSpeed = -999;
   } else {
     tft.setTextFont(1);
     tft.setTextSize(1);
-    tft.setTextColor(activeAmber, COL_BG);
+    tft.setTextColor(COL_AMBER, COL_BG);
     tft.setTextDatum(TL_DATUM);
     tft.drawString("FUEL L", 16, 56);
     tft.setTextDatum(TR_DATUM);
     tft.drawString("USED L", 224, 56);
-    tft.drawFastVLine(120, 56, 44, activeAmber);
+    tft.drawFastVLine(120, 56, 44, COL_AMBER);
 
     tft.setTextDatum(TL_DATUM);
     tft.drawString("AVG L/100", 16, 164);
     tft.setTextDatum(TR_DATUM);
     tft.drawString((vehicleSpeed == 0) ? "INST L/h  " : "INST L/100", 224, 164);
-    tft.drawFastVLine(120, 164, 44, activeAmber);
+    tft.drawFastVLine(120, 164, 44, COL_AMBER);
     tft.setTextDatum(TL_DATUM);
 
     prevFuelX10 = -999;
@@ -547,7 +542,7 @@ void updateValues(bool forceRedraw) {
 
   if (forceRedraw || coolantTemp != prevCoolant) {
     prevCoolant = coolantTemp;
-    uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : activeAmber;
+    uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : COL_AMBER;
     drawThermometerIcon(8, 12, tempCol);
     sprintf(buf, "%d", coolantTemp);
     drawSmoothField(26, 6, 68, 32, buf, tempCol, ML_DATUM, 18);
@@ -561,7 +556,7 @@ void updateValues(bool forceRedraw) {
   int voltX10 = (int)(batteryVolt * 10.0 + 0.5);
   if (forceRedraw || voltX10 != prevVoltX10) {
     prevVoltX10 = voltX10;
-    uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.0 || batteryVolt > 15.2)) ? COL_RED : activeAmber;
+    uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.0 || batteryVolt > 15.2)) ? COL_RED : COL_AMBER;
     sprintf(buf, "%.1f", batteryVolt);
     drawSmoothField(138, 6, 70, 32, buf, voltCol, MR_DATUM, 18);
     drawBatteryIcon(212, 13, voltCol);
@@ -578,13 +573,13 @@ void updateValues(bool forceRedraw) {
       if (forceRedraw || vehicleSpeed != prevSpeed) {
         prevSpeed = vehicleSpeed;
         sprintf(buf, "%d", vehicleSpeed);
-        drawSmoothField(20, 88, 200, 84, buf, activeAmber, MC_DATUM, 8);
+        drawSmoothField(20, 88, 200, 84, buf, COL_AMBER, MC_DATUM, 8);
       }
     } else {
       int fuelX10 = (int)(fuelLiters * 10.0 + 0.5);
       if (forceRedraw || fuelX10 != prevFuelX10) {
         prevFuelX10 = fuelX10;
-        uint16_t fuelCol = (fuelLiters <= 7.0f) ? COL_RED : activeAmber;
+        uint16_t fuelCol = (fuelLiters <= 7.0f) ? COL_RED : COL_AMBER;
         sprintf(buf, "%.1f", fuelLiters);
         drawSmoothField(16, 70, 96, 28, buf, fuelCol, ML_DATUM, 12);
       }
@@ -593,21 +588,21 @@ void updateValues(bool forceRedraw) {
       if (forceRedraw || usedX10 != prevUsedX10) {
         prevUsedX10 = usedX10;
         sprintf(buf, "%.1f", (float)usedFuelLiters);
-        drawSmoothField(128, 70, 96, 28, buf, activeAmber, MR_DATUM, 12);
+        drawSmoothField(128, 70, 96, 28, buf, COL_AMBER, MR_DATUM, 12);
       }
 
       rangeKm = (int)((fuelLiters / avgConsumption) * 100.0f + 0.5f);
       if (forceRedraw || rangeKm != prevRange) {
         prevRange = rangeKm;
         sprintf(buf, "%d km", rangeKm);
-        drawSmoothField(24, 114, 192, 36, buf, activeAmber, MC_DATUM, 18);
+        drawSmoothField(24, 114, 192, 36, buf, COL_AMBER, MC_DATUM, 18);
       }
 
       int avgX10 = (int)(avgConsumption * 10.0 + 0.5);
       if (forceRedraw || avgX10 != prevAvgConsX10) {
         prevAvgConsX10 = avgX10;
         sprintf(buf, "%.1f", avgConsumption);
-        drawSmoothField(16, 178, 96, 28, buf, activeAmber, ML_DATUM, 12);
+        drawSmoothField(16, 178, 96, 28, buf, COL_AMBER, ML_DATUM, 12);
       }
 
       float showInst = (vehicleSpeed == 0) ? instConsLph : instConsL100;
@@ -616,13 +611,13 @@ void updateValues(bool forceRedraw) {
         prevInstConsX10 = instX10;
         tft.setTextFont(1);
         tft.setTextSize(1);
-        tft.setTextColor(activeAmber, COL_BG);
+        tft.setTextColor(COL_AMBER, COL_BG);
         tft.setTextDatum(TR_DATUM);
         tft.drawString((vehicleSpeed == 0) ? "INST L/h  " : "INST L/100", 224, 164);
         tft.setTextDatum(TL_DATUM);
 
         sprintf(buf, "%.1f", showInst);
-        drawSmoothField(128, 178, 96, 28, buf, activeAmber, MR_DATUM, 12);
+        drawSmoothField(128, 178, 96, 28, buf, COL_AMBER, MR_DATUM, 12);
       }
     }
   }
@@ -631,24 +626,15 @@ void updateValues(bool forceRedraw) {
   if (forceRedraw || tripX10 != prevTripX10) {
     prevTripX10 = tripX10;
     sprintf(buf, "%.1f", tripOdo);
-    drawSmoothField(32, 238, 176, 34, buf, activeAmber, MC_DATUM, 18);
+    drawSmoothField(32, 238, 176, 34, buf, COL_AMBER, MC_DATUM, 18);
   }
 
   totalOdo = (long)exactTotalOdo;
   if (forceRedraw || totalOdo != prevOdo) {
     prevOdo = totalOdo;
     sprintf(buf, "%06ld", totalOdo);
-    drawSmoothField(32, 278, 176, 34, buf, activeAmber, MC_DATUM, 18);
+    drawSmoothField(32, 278, 176, 34, buf, COL_AMBER, MC_DATUM, 18);
   }
-}
-
-void applyBrightnessMode() {
-  activeAmber = lightsOn ? COL_AMBER_NITE : COL_AMBER_DAY;
-  if (!isSleeping) {
-    ledcWrite(0, getTargetBacklight());
-  }
-  drawStaticLayout();
-  updateValues(true);
 }
 
 void enterStandbySleep() {
@@ -656,7 +642,6 @@ void enterStandbySleep() {
   isSleeping = true;
   ignitionOn = false;
   prevIgnitionOn = false;
-  keyInAccStart = 0;
 
   if (odoDirty) {
     saveOdoToMemory();
@@ -679,7 +664,6 @@ void enterStandbySleep() {
 void wakeUpQuietly() {
   if (!isSleeping) return;
   isSleeping = false;
-  keyInAccStart = 0;
 
   tft.writecommand(0x11);
   delay(120);
@@ -727,61 +711,39 @@ void setup() {
 }
 
 void loop() {
-  uint8_t prevDoors = doorMask;
-  bool wasKeyInserted = keyInserted;
+  unsigned long prevActivity = lastCanActivity;
 
   readLSCAN();
   checkHardwareResetButton();
 
-  bool wakeTrigger = (doorMask != 0 && prevDoors == 0) ||
-                     (keyInserted && !wasKeyInserted) ||
-                     (ignitionOn && !prevIgnitionOn) ||
-                     (lightsOn && !prevLightsOn);
-
-  if (isSleeping && wakeTrigger) {
+  // 1. Будь-який сигнал по LS-CAN (відкрили авто, відчинили двері, вставили ключ) -> прокидаємось
+  if (isSleeping && (lastCanActivity != prevActivity)) {
     wakeUpQuietly();
   }
 
+  // 2. Поворот ключа в запалювання -> запускаємо вітальну анімацію OPEL ZAFIRA
   if (!isSleeping && ignitionOn && !prevIgnitionOn) {
     drawOpelSplash();
     drawStaticLayout();
     updateValues(true);
   }
+  prevIgnitionOn = ignitionOn;
 
-  if (!isSleeping && lightsOn && (dimmerRaw != prevDimmerRaw)) {
+  // 3. Зміна режиму світла або положення коліщатка димера -> оновлюємо тільки ШІМ підсвітки (без затемнення шрифту)
+  if (!isSleeping && (lightsOn != prevLightsOn || (lightsOn && dimmerRaw != prevDimmerRaw))) {
+    prevLightsOn = lightsOn;
     prevDimmerRaw = dimmerRaw;
     ledcWrite(0, getTargetBacklight());
   }
 
-  if (!isSleeping) {
-    if (ignitionOn || lightsOn || doorMask != 0) {
-      keyInAccStart = 0;
-    } else if (keyInserted) {
-      if (keyInAccStart == 0) keyInAccStart = millis();
-      if (millis() - keyInAccStart >= KEY_ACC_TIMEOUT_MS) {
-        enterStandbySleep();
-      }
-    } else {
-      enterStandbySleep();
-    }
-
-    if (!isSleeping && (millis() - lastCanActivity >= CAN_SLEEP_TIMEOUT_MS)) {
-      enterStandbySleep();
-    }
+  // 4. Засинаємо виключно тоді, коли в шині LS-CAN припинилися пакети понад 2.5 секунди
+  if (!isSleeping && (millis() - lastCanActivity >= CAN_SLEEP_TIMEOUT_MS)) {
+    enterStandbySleep();
   }
-
-  prevIgnitionOn = ignitionOn;
-  prevKeyInserted = keyInserted;
 
   if (isSleeping) {
-    prevLightsOn = lightsOn;
     delay(20);
     return;
-  }
-
-  if (lightsOn != prevLightsOn) {
-    prevLightsOn = lightsOn;
-    applyBrightnessMode();
   }
 
   if (millis() - lastTripCalc >= 1000) {
