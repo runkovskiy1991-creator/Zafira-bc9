@@ -3,10 +3,14 @@
 #include <SPI.h>
 #include <mcp_can.h>
 #include <Preferences.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Update.h>
 
 TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite numSpr = TFT_eSprite(&tft);
 Preferences prefs;
+WebServer otaServer(80);
 
 const int MCP_CS_PIN = 5;
 const int BL_PIN = 32;
@@ -15,11 +19,12 @@ const int RESET_BTN_PIN = 26;
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 
-const long INITIAL_TOTAL_ODO = 357700;
+const long INITIAL_TOTAL_ODO = 357537;
 
 #define COL_BG         0x0000
 #define COL_AMBER      0xD260
 #define COL_RED        0xF800
+#define COL_WIFI_BLUE  0x3DDF
 
 int coolantTemp = 0;
 float batteryVolt = 0.0;
@@ -39,8 +44,15 @@ int rangeKm = 576;
 
 int centerPage = 0;
 int prevCenterPage = -1;
+
+// Керування кнопкою телефонної трубки на кермі (коротке = сторінки, 10 сек = Wi-Fi OTA)
 bool phoneBtnPressed = false;
-unsigned long lastBtnToggle = 0;
+unsigned long phoneBtnDownMs = 0;
+bool phoneLongHandled = false;
+
+// Стан Wi-Fi OTA режиму
+bool wifiOtaActive = false;
+int prevWifiOtaState = -1;
 
 bool ignitionOn = false;
 bool prevIgnitionOn = false;
@@ -195,6 +207,19 @@ void drawLowBeamIcon(int x, int y, bool active) {
   }
 }
 
+// --- ІКОНКА WI-FI OTA ЗВЕРХУ (КОЛИ РЕЖИМ ПРОШИВКИ АКТИВНИЙ) ---
+void drawWifiIcon(int x, int y, bool active) {
+  tft.fillRect(x - 10, y - 2, 20, 16, COL_BG);
+  if (!active) return;
+
+  // 3 дуги сигналу + центральна точка
+  tft.fillCircle(x, y + 11, 2, COL_WIFI_BLUE);
+  tft.drawCircleHelper(x, y + 11, 5, 1, COL_WIFI_BLUE);
+  tft.drawCircleHelper(x, y + 11, 5, 2, COL_WIFI_BLUE);
+  tft.drawCircleHelper(x, y + 11, 8, 1, COL_WIFI_BLUE);
+  tft.drawCircleHelper(x, y + 11, 8, 2, COL_WIFI_BLUE);
+}
+
 void drawGradientLine(int yBase) {
   int thickness = 5;
   int xStart = 10;
@@ -347,6 +372,63 @@ void resetTripCounter() {
   saveOdoToMemory();
 }
 
+// --- ВЕБ-СТОРІНКА WI-FI OTA ОНОВЛЕННЯ ПРОШИВКИ (http://192.168.4.1) ---
+const char* OTA_HTML =
+  "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+  "<title>OPEL ZAFIRA BC OTA</title>"
+  "<style>body{background:#111;color:#f59e0b;font-family:sans-serif;text-align:center;padding:30px;}"
+  "h2{color:#fff;}input[type=file]{margin:20px 0;color:#fff;}"
+  "button{background:#f59e0b;color:#000;border:none;padding:14px 28px;font-size:18px;font-weight:bold;border-radius:8px;cursor:pointer;}"
+  "</style></head><body><h2>OPEL ZAFIRA BC</h2><p>Оберіть файл firmware.bin з GitHub</p>"
+  "<form method='POST' action='/update' enctype='multipart/form-data'>"
+  "<input type='file' name='update' accept='.bin' required><br>"
+  "<button type='submit'>ОНОВИТИ ПРОШИВКУ</button></form></body></html>";
+
+void startWifiOta() {
+  if (wifiOtaActive) return;
+  wifiOtaActive = true;
+
+  if (odoDirty) saveOdoToMemory();
+
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP("OPEL_ZAFIRA_BC", "12345678");
+
+  otaServer.on("/", HTTP_GET, []() {
+    otaServer.send(200, "text/html", OTA_HTML);
+  });
+
+  otaServer.on("/update", HTTP_POST, []() {
+    otaServer.sendHeader("Connection", "close");
+    otaServer.send(200, "text/plain", Update.hasError() ? "FAIL" : "OK! Rebooting...");
+    delay(500);
+    ESP.restart();
+  }, []() {
+    HTTPUpload& upload = otaServer.upload();
+    if (upload.status == UPLOAD_FILE_START) {
+      Update.begin(UPDATE_SIZE_UNKNOWN);
+    } else if (upload.status == UPLOAD_FILE_WRITE) {
+      Update.write(upload.buf, upload.currentSize);
+    } else if (upload.status == UPLOAD_FILE_END) {
+      Update.end(true);
+    }
+  });
+
+  otaServer.begin();
+}
+
+void stopWifiOta() {
+  if (!wifiOtaActive) return;
+  wifiOtaActive = false;
+  otaServer.stop();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_OFF);
+}
+
+void toggleWifiOta() {
+  if (wifiOtaActive) stopWifiOta();
+  else startWifiOta();
+}
+
 void readLSCAN() {
   if (!lsCanReady) return;
   long unsigned int rxId;
@@ -392,12 +474,24 @@ void readLSCAN() {
       case 0x175:
         if (len >= 6) {
           bool phonePressed = ((buf[5] & 0x50) == 0x50);
-          if (phonePressed && !phoneBtnPressed && (millis() - lastBtnToggle > 400)) {
-            phoneBtnPressed = true;
-            lastBtnToggle = millis();
-            centerPage = (centerPage + 1) % 2;
-          } else if (!phonePressed) {
-            phoneBtnPressed = false;
+          if (phonePressed) {
+            if (!phoneBtnPressed) {
+              phoneBtnPressed = true;
+              phoneBtnDownMs = millis();
+              phoneLongHandled = false;
+            } else if (!phoneLongHandled && (millis() - phoneBtnDownMs >= 10000)) {
+              // Утримання 10 секунд -> вмикаємо або вимикаємо Wi-Fi OTA!
+              phoneLongHandled = true;
+              toggleWifiOta();
+            }
+          } else {
+            if (phoneBtnPressed) {
+              // Коротке натискання (відпустили до 10 сек) -> перемикаємо сторінку екрана
+              if (!phoneLongHandled && (millis() - phoneBtnDownMs >= 50)) {
+                centerPage = (centerPage + 1) % 2;
+              }
+              phoneBtnPressed = false;
+            }
           }
         }
         break;
@@ -465,21 +559,10 @@ void checkHardwareResetButton() {
 }
 
 // --- КУТАСТИЙ АВТОМОБІЛЬНИЙ ТЕХНО-ШРИФТ OPEL OPC (З ФАСКАМИ 45°) ---
-// Бітова маска 7 сегментів: A(1)=верх, B(2)=верх-право, C(4)=низ-право, D(8)=низ, E(16)=низ-ліво, F(32)=верх-ліво, G(64)=центр
 const uint8_t OPC_DIGIT_MAP[10] = {
-  0x3F, // 0: A B C D E F
-  0x06, // 1: B C
-  0x5B, // 2: A B D E G
-  0x4F, // 3: A B C D G
-  0x66, // 4: B C F G
-  0x6D, // 5: A C D F G
-  0x7D, // 6: A C D E F G
-  0x07, // 7: A B C
-  0x7F, // 8: A B C D E F G
-  0x6F  // 9: A B C D F G
+  0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
 };
 
-// Малювання рубленого сегмента зі скошеними кутами під 45°
 void drawBevelHSeg(TFT_eSprite& spr, int x, int y, int len, int th, uint16_t col) {
   int half = th / 2;
   for (int row = 0; row < th; row++) {
@@ -535,13 +618,13 @@ void drawOpcGlyph(TFT_eSprite& spr, char ch, int x, int y, int gw, int gh, int t
   int vLenTop = midY - y - 1;
   int vLenBot = (y + gh - th) - midY - 1;
 
-  if (mask & 0x01) drawBevelHSeg(spr, x + 1, y, gw - 2, th, col);                  // A
-  if (mask & 0x02) drawBevelVSeg(spr, x + gw - th, y + 1, vLenTop, th, col);      // B
-  if (mask & 0x04) drawBevelVSeg(spr, x + gw - th, midY + 1, vLenBot, th, col);   // C
-  if (mask & 0x08) drawBevelHSeg(spr, x + 1, y + gh - th, gw - 2, th, col);       // D
-  if (mask & 0x10) drawBevelVSeg(spr, x, midY + 1, vLenBot, th, col);             // E
-  if (mask & 0x20) drawBevelVSeg(spr, x, y + 1, vLenTop, th, col);                // F
-  if (mask & 0x40) drawBevelHSeg(spr, x + 2, midY, gw - 4, th, col);              // G
+  if (mask & 0x01) drawBevelHSeg(spr, x + 1, y, gw - 2, th, col);
+  if (mask & 0x02) drawBevelVSeg(spr, x + gw - th, y + 1, vLenTop, th, col);
+  if (mask & 0x04) drawBevelVSeg(spr, x + gw - th, midY + 1, vLenBot, th, col);
+  if (mask & 0x08) drawBevelHSeg(spr, x + 1, y + gh - th, gw - 2, th, col);
+  if (mask & 0x10) drawBevelVSeg(spr, x, midY + 1, vLenBot, th, col);
+  if (mask & 0x20) drawBevelVSeg(spr, x, y + 1, vLenTop, th, col);
+  if (mask & 0x40) drawBevelHSeg(spr, x + 2, midY, gw - 4, th, col);
 }
 
 void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t color, uint8_t datum, int fontSize) {
@@ -550,13 +633,13 @@ void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t colo
 
   int gw, gh, th, gap;
   if (fontSize == 8) {
-    gw = 42; gh = 74; th = 9; gap = 8;   // Великий спідометр по центру
+    gw = 42; gh = 74; th = 9; gap = 8;
   } else if (fontSize == 18) {
-    gw = 16; gh = 26; th = 4; gap = 4;   // Верхні ОЖ/АКБ, запас ходу, пробіги
+    gw = 16; gh = 26; th = 4; gap = 4;
   } else if (fontSize == 9) {
     gw = 10; gh = 16; th = 2; gap = 3;
   } else {
-    gw = 13; gh = 21; th = 3; gap = 3;   // Паливний БК (FUEL, USED, AVG, INST)
+    gw = 13; gh = 21; th = 3; gap = 3;
   }
 
   int len = strlen(text);
@@ -644,9 +727,17 @@ void updateValues(bool forceRedraw) {
     drawSmoothField(26, 6, 68, 32, buf, tempCol, ML_DATUM, 18);
   }
 
-  if (forceRedraw || (int)lowBeamOn != prevLowBeam) {
+  // Верхній центр: іконка ближнього світла та індикатор активного Wi-Fi OTA
+  if (forceRedraw || (int)lowBeamOn != prevLowBeam || (int)wifiOtaActive != prevWifiOtaState) {
     prevLowBeam = (int)lowBeamOn;
-    drawLowBeamIcon(103, 12, lowBeamOn);
+    prevWifiOtaState = (int)wifiOtaActive;
+    if (wifiOtaActive) {
+      drawLowBeamIcon(93, 12, lowBeamOn);
+      drawWifiIcon(135, 16, true);
+    } else {
+      drawWifiIcon(135, 16, false);
+      drawLowBeamIcon(103, 12, lowBeamOn);
+    }
   }
 
   int voltX10 = (int)(batteryVolt * 10.0 + 0.5);
@@ -737,6 +828,8 @@ void enterStandbySleep() {
   if (isSleeping) return;
   isSleeping = true;
 
+  stopWifiOta(); // Вимикаємо Wi-Fi при засинанні, щоб не витрачати заряд АКБ
+
   if (odoDirty) {
     saveOdoToMemory();
   }
@@ -794,6 +887,8 @@ void setup() {
   usedFuelLiters = prefs.getDouble("usedFuel", 0.0);
   avgConsumption = prefs.getFloat("avgCons", 7.8f);
 
+  WiFi.mode(WIFI_OFF); // Вимикаємо радіомодуль на старті для економії струму
+
   ledcSetup(0, 5000, 8);
   ledcAttachPin(BL_PIN, 0);
   ledcWrite(0, 0);
@@ -819,6 +914,10 @@ void loop() {
 
   readLSCAN();
   checkHardwareResetButton();
+
+  if (wifiOtaActive) {
+    otaServer.handleClient();
+  }
 
   if (!canSynced) {
     delay(20);
@@ -849,6 +948,7 @@ void loop() {
 
   bool keepAwake = ignitionOn ||
                    lightsOn ||
+                   wifiOtaActive ||
                    (now < doorWakeUntil);
 
   if (keepAwake) {
