@@ -44,7 +44,7 @@ unsigned long lastBtnToggle = 0;
 
 bool ignitionOn = false;
 bool prevIgnitionOn = false;
-bool canSynced = false; // Прапорець першого отримання даних з CAN після подачі живлення
+bool canSynced = false;
 
 bool lightsOn = false;
 bool lowBeamOn = false;
@@ -72,9 +72,7 @@ unsigned long lastTripCalc = 0;
 unsigned long lastTripSave = 0;
 bool odoDirty = false;
 
-// Незалежні таймери за твоїм ТЗ
-unsigned long ignOffSleepUntil = 0;  // 3 секунди після вимкнення запалювання
-unsigned long doorWakeUntil = 0;     // 4 секунди при відкритті/закритті дверей або багажника
+unsigned long doorWakeUntil = 0;
 bool isSleeping = false;
 
 unsigned long hwBtnPressStart = 0;
@@ -385,8 +383,10 @@ void readLSCAN() {
         break;
 
       case 0x170:
+        // Біт 0x04 активний ТІЛЬКИ при повному увімкненні запалювання (0x54 / 0x74),
+        // а при простому вставлянні ключа (0x20 / 0x30) дорівнює 0
         if (len >= 1) {
-          ignitionOn = ((buf[0] & 0x40) != 0);
+          ignitionOn = ((buf[0] & 0x04) != 0);
           canSynced = true;
         }
         break;
@@ -707,7 +707,7 @@ void setup() {
   tft.fillScreen(COL_BG);
   delay(80);
 
-  // При першій подачі живлення стартуємо в тихому стані очікування команди з CAN
+  // Старт у тихому стані очікування першого пакета з CAN
   isSleeping = true;
   tft.writecommand(0x28);
   delay(20);
@@ -732,19 +732,13 @@ void loop() {
 
   unsigned long now = millis();
 
-  // 1. ПУНКТ 3: Повне прокидання із заставкою OPEL ZAFIRA — ТІЛЬКИ при увімкненні запалювання!
+  // 1. Повне прокидання із заставкою OPEL ZAFIRA — ТІЛЬКИ при увімкненні повного запалювання!
   if (ignitionOn && !prevIgnitionOn) {
-    ignOffSleepUntil = 0;
     doorWakeUntil = 0;
     wakeUpWithSplash();
   }
 
-  // 2. ПУНКТ 1: Вимкнення запалювання (ON -> OFF) -> працює ще 3 секунди і тухне
-  if (!ignitionOn && prevIgnitionOn) {
-    ignOffSleepUntil = now + 3000;
-  }
-
-  // 3. ПУНКТ 2: Відкриття або закриття дверей / багажника (при вимкненому запалюванні)
+  // 2. Відкриття або закриття дверей / багажника (при вимкненому запалюванні)
   // Вмикається БЕЗ заставки на 4 секунди і тухне
   if (!ignitionOn && (doorMask != oldDoors)) {
     doorWakeUntil = now + 4000;
@@ -753,7 +747,7 @@ void loop() {
     }
   }
 
-  // 4. ПУНКТ 4: Незалежний режим габаритів (при вимкненому запалюванні)
+  // 3. Незалежний режим габаритів (при вимкненому запалюванні)
   if (!ignitionOn && lightsOn && !prevLightsOn) {
     if (isSleeping) {
       wakeUpQuietly();
@@ -762,11 +756,13 @@ void loop() {
 
   prevIgnitionOn = ignitionOn;
 
-  // Визначаємо, чи має екран зараз світитися за сукупністю всіх 4 правил:
-  bool keepAwake = ignitionOn ||                         // Запалювання увімкнено -> світиться постійно
-                   lightsOn ||                           // Габарити увімкнені -> світиться постійно (окремо)
-                   (now < ignOffSleepUntil) ||           // 3 секунди після вимкнення запалювання
-                   (now < doorWakeUntil);                // 4 секунди після відкриття/закриття дверей
+  // Визначаємо, чи має екран світитися:
+  // - повне запалювання увімкнено (як тільки вимкнув запалювання -> миттєво гасне!)
+  // - габарити увімкнені
+  // - або тривають 4 секунди після відкриття/закриття дверей
+  bool keepAwake = ignitionOn ||
+                   lightsOn ||
+                   (now < doorWakeUntil);
 
   if (keepAwake) {
     if (isSleeping) {
