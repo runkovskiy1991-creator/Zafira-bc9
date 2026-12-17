@@ -193,7 +193,7 @@ void drawHsCanBadge(int state) {
   tft.fillRect(72, 27, 20, 11, COL_BG);
   if (state == 0) return;
   tft.setTextFont(1); tft.setTextSize(1);
-  if (state == 1) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("HS", 74, 28); }
+  if (state == 1) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("MS", 74, 28); }
   else { tft.setTextColor(COL_RED, COL_BG); tft.drawString("ER", 74, 28); }
 }
 
@@ -399,8 +399,15 @@ void stopWifiOta() {
 void toggleWifiOta() { if (wifiOtaActive) stopWifiOta(); else startWifiOta(); }
 
 void initHSCAN() {
-  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_NORMAL);
-  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
+  // Налаштування таймінгів на 95.238 кбіт/с (Opel MS-CAN: Зелений + Білий проводи)
+  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_LISTEN_ONLY);
+  twai_timing_config_t t_config = {
+    .brp = 42,
+    .tseg_1 = 15,
+    .tseg_2 = 4,
+    .sjw = 3,
+    .triple_sampling = false
+  };
   twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
   if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
     if (twai_start() == ESP_OK) hsCanReady = true;
@@ -418,14 +425,6 @@ void readHSCAN() {
   twai_message_t msg;
   while (twai_receive(&msg, 0) == ESP_OK) {
     lastHsCanPacket = millis();
-    if (msg.extd) continue;
-    if (msg.identifier == 0x108 && msg.data_length_code >= 6) {
-      uint16_t rawSpd = ((uint16_t)msg.data[4] << 8) | msg.data[5];
-      vehicleSpeed = rawSpd / 128;
-    } else if (msg.identifier == 0x145 && msg.data_length_code >= 4) {
-      int t = (int)msg.data[3] - 40;
-      if (t > -30 && t < 150) coolantTemp = t;
-    }
   }
 }
 
@@ -439,10 +438,8 @@ void readLSCAN() {
     switch (id) {
       case 0x108:
         if (len >= 6) {
-          if (millis() - lastHsCanPacket > 1000) {
-            uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
-            vehicleSpeed = rawSpd / 128;
-          }
+          uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
+          vehicleSpeed = rawSpd / 128;
           if (vehicleSpeed >= 5) {
             float estLph = 1.2f + (vehicleSpeed * 0.068f);
             instConsLph = instConsLph * 0.85f + estLph * 0.15f;
@@ -453,7 +450,7 @@ void readLSCAN() {
         }
         break;
       case 0x145:
-        if (len >= 4 && (millis() - lastHsCanPacket > 1000)) {
+        if (len >= 4) {
           int t = (int)buf[3] - 40;
           if (t > -30 && t < 150) coolantTemp = t;
         }
