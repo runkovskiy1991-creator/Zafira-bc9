@@ -96,6 +96,7 @@ unsigned long doorWakeUntil = 0;
 bool isSleeping = false;
 unsigned long hwBtnPressStart = 0;
 bool hwBtnResetDone = false;
+
 uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
@@ -192,7 +193,149 @@ void drawHsCanBadge(int state) {
   tft.setTextFont(1); tft.setTextSize(1);
   if (state == 1) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("HS", 74, 28); }
   else { tft.setTextColor(COL_RED, COL_BG); tft.drawString("ER", 74, 28); }
-}void saveOdoToMemory() {
+}
+void qrPutFinder(uint8_t m[29][29], int r0, int c0) {
+  for (int r = -1; r <= 7; r++) {
+    for (int c = -1; c <= 7; c++) {
+      int rr = r0 + r, cc = c0 + c;
+      if (rr < 0 || rr >= 29 || cc < 0 || cc >= 29) continue;
+      bool dark = (r >= 0 && r <= 6 && c >= 0 && c <= 6) && (r == 0 || r == 6 || c == 0 || c == 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
+      m[rr][cc] = dark ? 3 : 2;
+    }
+  }
+}
+
+void qrPutAlign(uint8_t m[29][29], int r0, int c0) {
+  for (int r = -2; r <= 2; r++)
+    for (int c = -2; c <= 2; c++)
+      m[r0 + r][c0 + c] = (abs(r) == 2 || abs(c) == 2 || (r == 0 && c == 0)) ? 3 : 2;
+}
+
+uint8_t gfMul(uint8_t a, uint8_t b) {
+  uint8_t res = 0;
+  while (b) { if (b & 1) res ^= a; a = (a << 1) ^ ((a & 0x80) ? 0x1D : 0); b >>= 1; }
+  return res;
+}
+
+void drawWifiQrScreen() {
+  tft.fillRect(16, 52, 208, 166, COL_BG);
+  const char* payload = "WIFI:T:WPA;S:OPEL_ZAFIRA_BC;P:12345678;;";
+  int len = strlen(payload);
+  uint8_t codewords[70] = {0};
+  int bitPos = 0;
+  auto pushBits = [&](uint32_t val, int bits) {
+    for (int i = bits - 1; i >= 0; i--) { if ((val >> i) & 1) codewords[bitPos >> 3] |= (1 << (7 - (bitPos & 7))); bitPos++; }
+  };
+  pushBits(0b0100, 4); pushBits(len, 8);
+  for (int i = 0; i < len; i++) pushBits((uint8_t)payload[i], 8);
+  pushBits(0, 4); while (bitPos & 7) bitPos++;
+  uint8_t pads[2] = {0xEC, 0x11}; int pIdx = 0;
+  while ((bitPos >> 3) < 55) { codewords[bitPos >> 3] = pads[pIdx & 1]; bitPos += 8; pIdx++; }
+
+  uint8_t gen[16] = {1, 0}, alpha = 1;
+  for (int i = 0; i < 15; i++) {
+    for (int j = i + 1; j > 0; j--) gen[j] = gen[j - 1] ^ gfMul(gen[j], alpha);
+    gen[0] = gfMul(gen[0], alpha); alpha = gfMul(alpha, 2);
+  }
+  uint8_t ecc[15] = {0};
+  for (int i = 0; i < 55; i++) {
+    uint8_t factor = codewords[i] ^ ecc[0]; memmove(ecc, ecc + 1, 14); ecc[14] = 0;
+    for (int j = 0; j < 15; j++) ecc[j] ^= gfMul(gen[14 - j], factor);
+  }
+  memcpy(codewords + 55, ecc, 15);
+
+  uint8_t m[29][29] = {{0}};
+  qrPutFinder(m, 0, 0); qrPutFinder(m, 0, 22); qrPutFinder(m, 22, 0); qrPutAlign(m, 22, 22);
+  for (int i = 8; i <= 20; i++) { m[6][i] = (i % 2 == 0) ? 3 : 2; m[i][6] = (i % 2 == 0) ? 3 : 2; }
+  m[21][8] = 3;
+  for (int i = 0; i < 9; i++) { if (m[8][i] == 0) m[8][i] = 2; if (m[i][8] == 0) m[i][8] = 2; }
+  for (int i = 0; i < 8; i++) { if (m[8][21 + i] == 0) m[8][21 + i] = 2; if (m[21 + i][8] == 0) m[21 + i][8] = 2; }
+
+  int totalBits = 70 * 8, bIdx = 0, dir = -1;
+  for (int col = 28; col > 0; col -= 2) {
+    if (col == 6) col--;
+    for (int step = 0; step < 29; step++) {
+      int r = (dir == -1) ? (28 - step) : step;
+      for (int dx = 0; dx < 2; dx++) {
+        int c = col - dx;
+        if (m[r][c] == 0) {
+          bool bit = (bIdx < totalBits) ? ((codewords[bIdx >> 3] >> (7 - (bIdx & 7))) & 1) : false;
+          if (bIdx < totalBits) bIdx++;
+          if ((r + c) % 2 == 0) bit = !bit;
+          m[r][c] = bit ? 1 : 0;
+        }
+      }
+    }
+    dir = -dir;
+  }
+
+  uint16_t fmt = 0x77C4;
+  int fCoords1[15][2] = {{8,0},{8,1},{8,2},{8,3},{8,4},{8,5},{8,7},{8,8},{7,8},{5,8},{4,8},{3,8},{2,8},{1,8},{0,8}};
+  int fCoords2[15][2] = {{28,8},{27,8},{26,8},{25,8},{24,8},{23,8},{22,8},{8,21},{8,22},{8,23},{8,24},{8,25},{8,26},{8,27},{8,28}};
+  for (int i = 0; i < 15; i++) {
+    uint8_t v = ((fmt >> (14 - i)) & 1) ? 3 : 2;
+    m[fCoords1[i][0]][fCoords1[i][1]] = v; m[fCoords2[i][0]][fCoords2[i][1]] = v;
+  }
+
+  int scale = 4, pad = 6, boxSize = 29 * scale + pad * 2, x0 = (240 - boxSize) / 2, y0 = 56;
+  tft.fillRoundRect(x0, y0, boxSize, boxSize, 4, 0xFFFF);
+  for (int r = 0; r < 29; r++)
+    for (int c = 0; c < 29; c++)
+      if (m[r][c] & 1) tft.fillRect(x0 + pad + c * scale, y0 + pad + r * scale, scale, scale, 0x0000);
+
+  tft.setTextFont(1); tft.setTextSize(1); tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(COL_WIFI_BLUE, COL_BG); tft.drawString("WI-FI: OPEL_ZAFIRA_BC", 120, 194);
+  tft.setTextColor(COL_AMBER, COL_BG); tft.drawString("192.168.4.1", 120, 207);
+  tft.setTextDatum(TL_DATUM);
+}
+
+void drawGradientLine(int yBase) {
+  for (int x = 10; x <= 230; x++) {
+    float dist = (float)abs(x - 120) / 110.0f;
+    uint16_t col = ((uint8_t)(31.0 * (1.0 - 0.84 * dist * dist)) << 11);
+    for (int t = 0; t < 5; t++) {
+      if ((x == 10 || x == 230) && (t == 0 || t == 4)) continue;
+      tft.drawPixel(x, yBase + t, col);
+    }
+  }
+}
+
+void drawCarDoors(uint8_t mask) {
+  tft.fillRect(16, 52, 208, 166, COL_BG);
+  int cx = 120, y0 = 56;
+  for (int dy = 0; dy <= 148; dy++) {
+    float halfW = (dy < 26) ? (26.5f * sqrtf(1.0f - powf(1.0f - dy / 26.0f, 2) * 0.85f))
+                : (dy <= 132) ? (26.5f + (dy - 26) / 106.0f)
+                : (27.5f * sqrtf(fmaxf(0.0f, 1.0f - powf((dy - 132) / 16.0f, 2) * 0.78f)));
+    int wInt = (int)(halfW + 0.5f), y = y0 + dy;
+    for (int dx = -wInt; dx <= wInt; dx++) {
+      float nx = (wInt > 0) ? ((float)abs(dx) / halfW) : 0.0f, shade = 1.0f - 0.40f * nx * nx;
+      uint8_t r = 162 * shade, g = 172 * shade, b = 184 * shade;
+      if (dy >= 1 && dy <= 3 && abs(dx) <= 13) { r = 225; g = 230; b = 235; }
+      if (dy >= 1 && dy <= 4 && abs(dx) <= 2)  { r = 245; g = 248; b = 252; }
+      if (dy >= 5 && dy <= 18 && nx > 0.66f && nx < 0.94f) { r = 242; g = 245; b = 250; }
+      float gTop = 29.0f + 4.5f * (nx * nx * 2.2f), gBot = 56.0f - 2.0f * (nx * nx * 2.0f), gW = 21.5f - (dy - 29) * 0.09f;
+      if (dy >= (int)gTop && dy <= (int)gBot && abs(dx) <= (int)gW) { r = 14; g = 16; b = 20; if (dy >= 31 && dy <= 33 && abs(dx) <= 14) { r = 42; g = 46; b = 52; } }
+      float rW = 19.0f - ((float)(dy - 56) / 75.0f) * 3.5f;
+      if (dy >= 56 && dy <= 131 && abs(dx) <= (int)rW) { if (abs(dx) >= (int)rW - 1) { r = 82; g = 92; b = 104; } else { r = 172; g = 180; b = 190; } }
+      if (dy >= 45 && dy <= 131 && abs(dx) >= (int)(rW + 1) && abs(dx) <= (int)(halfW - 2) && !((dy >= 76 && dy <= 78) || (dy >= 107 && dy <= 109))) { r = 14; g = 16; b = 20; }
+      if (dy >= 132 && dy <= 133 && abs(dx) <= 6) { r = 230; g = 25; b = 25; }
+      if (dy >= 134 && dy <= 143 && abs(dx) <= (int)(16.0f + (dy - 134) * 0.45f)) { r = 14; g = 16; b = 20; }
+      if (dy >= 138 && dy <= 145 && nx > 0.72f) { r = 215; g = 22; b = 22; }
+      tft.drawPixel(cx + dx, y, rgb565(r, g, b));
+    }
+  }
+  tft.drawFastVLine(cx, y0 + 126, 5, rgb565(16, 18, 22));
+  uint16_t cMir = rgb565(132, 142, 154), cMirD = rgb565(82, 92, 104);
+  tft.drawLine(cx - 26, y0 + 42, cx - 32, y0 + 43, cMirD); tft.fillTriangle(cx - 30, y0 + 42, cx - 38, y0 + 44, cx - 37, y0 + 46, cMir);
+  tft.drawLine(cx + 26, y0 + 42, cx + 32, y0 + 43, cMirD); tft.fillTriangle(cx + 30, y0 + 42, cx + 38, y0 + 44, cx + 37, y0 + 46, cMir);
+  if (mask & 0x40) { tft.fillRect(cx - 29, y0 + 48, 5, 30, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx - 27, y0 + 48 + w, cx - 60, y0 + 72 + w, COL_RED); tft.drawLine(cx - 60, y0 + 72, cx - 60, y0 + 76, COL_RED); }
+  if (mask & 0x10) { tft.fillRect(cx + 25, y0 + 48, 5, 30, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx + 27, y0 + 48 + w, cx + 60, y0 + 72 + w, COL_RED); tft.drawLine(cx + 60, y0 + 72, cx + 60, y0 + 76, COL_RED); }
+  if (mask & 0x20) { tft.fillRect(cx - 29, y0 + 80, 5, 29, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx - 27, y0 + 80 + w, cx - 58, y0 + 104 + w, COL_RED); tft.drawLine(cx - 58, y0 + 104, cx - 58, y0 + 108, COL_RED); }
+  if (mask & 0x0B) { tft.fillRect(cx + 25, y0 + 80, 5, 29, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx + 27, y0 + 80 + w, cx + 58, y0 + 104 + w, COL_RED); tft.drawLine(cx + 58, y0 + 104, cx + 58, y0 + 108, COL_RED); }
+  if (mask & 0x04) { tft.fillRect(cx - 20, y0 + 144, 40, 5, COL_BG); for (int w = 0; w < 3; w++) { tft.drawLine(cx - 18, y0 + 133 + w, cx - 23, y0 + 154 + w, COL_RED); tft.drawLine(cx + 18, y0 + 133 + w, cx + 23, y0 + 154 + w, COL_RED); tft.drawLine(cx - 23, y0 + 154 + w, cx + 23, y0 + 154 + w, COL_RED); } }
+}
+void saveOdoToMemory() {
   prefs.putFloat("tripOdo", tripOdo);
   prefs.putDouble("totalOdo", exactTotalOdo);
   prefs.putDouble("usedFuel", usedFuelLiters);
