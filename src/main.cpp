@@ -402,13 +402,39 @@ void stopWifiOta() {
 
 void toggleWifiOta() { if (wifiOtaActive) stopWifiOta(); else startWifiOta(); }
 
-void initHSCAN() {
+int hsBaudIndex = 0;
+unsigned long lastBaudSwitch = 0;
+
+void startTwaiWithBaud(int idx) {
+  if (hsCanReady) {
+    twai_stop();
+    twai_driver_uninstall();
+    hsCanReady = false;
+  }
   twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_LISTEN_ONLY);
-  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
+  twai_timing_config_t t_config;
+  if (idx == 0) {
+    t_config = TWAI_TIMING_CONFIG_500KBITS();
+  } else if (idx == 1) {
+    t_config = { .brp = 42, .tseg_1 = 15, .tseg_2 = 4, .sjw = 3, .triple_sampling = false };
+  } else if (idx == 2) {
+    t_config = TWAI_TIMING_CONFIG_125KBITS();
+  } else {
+    t_config = TWAI_TIMING_CONFIG_250KBITS();
+  }
   twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
   if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
-    if (twai_start() == ESP_OK) hsCanReady = true;
+    if (twai_start() == ESP_OK) {
+      hsCanReady = true;
+      hsErrCount = 0;
+    }
   }
+}
+
+void initHSCAN() {
+  hsBaudIndex = 0;
+  lastBaudSwitch = millis();
+  startTwaiWithBaud(hsBaudIndex);
   attachInterrupt(digitalPinToInterrupt(HSCAN_RX_PIN), onRx22Pulse, FALLING);
 }
 
@@ -419,6 +445,14 @@ void readHSCAN() {
     lastRx22PulseMs = millis();
   }
   if (!hsCanReady) return;
+
+  if ((lastHsCanPacket == 0 || millis() - lastHsCanPacket > 3000) && (millis() - lastBaudSwitch > 2500)) {
+    lastBaudSwitch = millis();
+    hsBaudIndex = (hsBaudIndex + 1) % 4;
+    startTwaiWithBaud(hsBaudIndex);
+    return;
+  }
+
   twai_status_info_t status;
   if (twai_get_status_info(&status) == ESP_OK) {
     hsErrCount = status.bus_error_count + status.rx_missed_count;
@@ -686,9 +720,6 @@ void loop() {
   if (wifiOtaActive) { dnsServer.processNextRequest(); otaServer.handleClient(); }
   if (!canSynced) { delay(20); return; }
   unsigned long now = millis();
-if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
-if (!ignitionOn && (doorMask != oldDoors)) { doorWakeUntil = now + 4000; if (isSleeping) wakeUpQuietly(); }
-if (!ignitionOn && lightsOn && !prevLightsOn) { if (isSleeping) wakeUpQuietly(); }
 prevIgnitionOn = ignitionOn;
 if (ignitionOn || lightsOn || wifiOtaActive || (now < doorWakeUntil)) { if (isSleeping) wakeUpQuietly(); }
 else { if (!isSleeping) enterStandbySleep(); }
