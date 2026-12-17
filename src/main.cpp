@@ -44,7 +44,7 @@ unsigned long lastBtnToggle = 0;
 
 bool ignitionOn = false;
 bool prevIgnitionOn = false;
-bool splashShownThisTrip = true; // Захист від повторного показу логотипа на ходу
+bool canSynced = false; // Прапорець першого отримання даних з CAN після подачі живлення
 
 bool lightsOn = false;
 bool lowBeamOn = false;
@@ -72,9 +72,10 @@ unsigned long lastTripCalc = 0;
 unsigned long lastTripSave = 0;
 bool odoDirty = false;
 
-unsigned long lastCanActivity = 0;
+// Незалежні таймери за твоїм ТЗ
+unsigned long ignOffSleepUntil = 0;  // 3 секунди після вимкнення запалювання
+unsigned long doorWakeUntil = 0;     // 4 секунди при відкритті/закритті дверей або багажника
 bool isSleeping = false;
-const unsigned long CAN_SLEEP_TIMEOUT_MS = 15000; // 15 секунд повної тиші в LS-CAN перед сном
 
 unsigned long hwBtnPressStart = 0;
 bool hwBtnResetDone = false;
@@ -150,7 +151,6 @@ void drawOpelSplash() {
   tft.fillScreen(COL_BG);
   delay(60);
   ledcWrite(0, maxBl);
-  lastCanActivity = millis();
 }
 void drawThermometerIcon(int x, int y, uint16_t col) {
   tft.drawRoundRect(x + 3, y, 5, 15, 2, col);
@@ -356,7 +356,6 @@ void readLSCAN() {
   unsigned char buf[8];
 
   while (LS_CAN.checkReceive() == CAN_MSGAVAIL) {
-    lastCanActivity = millis();
     LS_CAN.readMsgBuf(&rxId, &len, buf);
     uint32_t id = rxId & 0x1FFFFFFF;
 
@@ -388,9 +387,7 @@ void readLSCAN() {
       case 0x170:
         if (len >= 1) {
           ignitionOn = ((buf[0] & 0x40) != 0);
-          if (!ignitionOn) {
-            splashShownThisTrip = false; // Дозволяємо заставку лише при наступному вмиканні запалювання
-          }
+          canSynced = true;
         }
         break;
 
@@ -410,6 +407,7 @@ void readLSCAN() {
       case 0x230:
         if (len >= 3) {
           doorMask = buf[2] & 0x7F;
+          canSynced = true;
         }
         break;
 
@@ -425,6 +423,7 @@ void readLSCAN() {
           bool lowBeam = ((buf[2] & 0x80) != 0);
           lightsOn = parkingOrBeam;
           lowBeamOn = lowBeam;
+          canSynced = true;
         }
         break;
 
@@ -453,7 +452,7 @@ void readLSCAN() {
 
 void checkHardwareResetButton() {
   if (digitalRead(RESET_BTN_PIN) == LOW) {
-    lastCanActivity = millis();
+    doorWakeUntil = millis() + 4000;
     if (hwBtnPressStart == 0) {
       hwBtnPressStart = millis();
       hwBtnResetDone = false;
@@ -672,7 +671,18 @@ void wakeUpQuietly() {
   drawStaticLayout();
   updateValues(true);
   ledcWrite(0, getTargetBacklight());
-  lastCanActivity = millis();
+}
+
+void wakeUpWithSplash() {
+  if (isSleeping) {
+    isSleeping = false;
+    tft.writecommand(0x11);
+    delay(120);
+    tft.writecommand(0x29);
+  }
+  drawOpelSplash();
+  drawStaticLayout();
+  updateValues(true);
 }
 
 void setup() {
@@ -697,55 +707,89 @@ void setup() {
   tft.fillScreen(COL_BG);
   delay(80);
 
-  drawOpelSplash();
-  splashShownThisTrip = true;
-
-  drawStaticLayout();
-  updateValues(true);
+  // При першій подачі живлення стартуємо в тихому стані очікування команди з CAN
+  isSleeping = true;
+  tft.writecommand(0x28);
+  delay(20);
+  tft.writecommand(0x10);
 
   if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) {
     LS_CAN.setMode(MCP_NORMAL);
     lsCanReady = true;
   }
-
-  lastCanActivity = millis();
 }
 
 void loop() {
-  unsigned long prevActivity = lastCanActivity;
+  uint8_t oldDoors = doorMask;
 
   readLSCAN();
   checkHardwareResetButton();
 
-  // 1. Будь-який сигнал по LS-CAN -> прокидаємось без повторної заставки
-  if (isSleeping && (lastCanActivity != prevActivity)) {
-    wakeUpQuietly();
+  if (!canSynced) {
+    delay(20);
+    return;
   }
 
-  // 2. Поворот ключа в запалювання -> запускаємо вітальну анімацію OPEL ZAFIRA лише 1 раз!
-  if (!isSleeping && ignitionOn && !prevIgnitionOn && !splashShownThisTrip) {
-    splashShownThisTrip = true;
-    drawOpelSplash();
-    drawStaticLayout();
-    updateValues(true);
+  unsigned long now = millis();
+
+  // 1. ПУНКТ 3: Повне прокидання із заставкою OPEL ZAFIRA — ТІЛЬКИ при увімкненні запалювання!
+  if (ignitionOn && !prevIgnitionOn) {
+    ignOffSleepUntil = 0;
+    doorWakeUntil = 0;
+    wakeUpWithSplash();
   }
+
+  // 2. ПУНКТ 1: Вимкнення запалювання (ON -> OFF) -> працює ще 3 секунди і тухне
+  if (!ignitionOn && prevIgnitionOn) {
+    ignOffSleepUntil = now + 3000;
+  }
+
+  // 3. ПУНКТ 2: Відкриття або закриття дверей / багажника (при вимкненому запалюванні)
+  // Вмикається БЕЗ заставки на 4 секунди і тухне
+  if (!ignitionOn && (doorMask != oldDoors)) {
+    doorWakeUntil = now + 4000;
+    if (isSleeping) {
+      wakeUpQuietly();
+    }
+  }
+
+  // 4. ПУНКТ 4: Незалежний режим габаритів (при вимкненому запалюванні)
+  if (!ignitionOn && lightsOn && !prevLightsOn) {
+    if (isSleeping) {
+      wakeUpQuietly();
+    }
+  }
+
   prevIgnitionOn = ignitionOn;
 
-  // 3. Зміна режиму світла або положення коліщатка димера -> оновлюємо тільки ШІМ підсвітки
-  if (!isSleeping && (lightsOn != prevLightsOn || (lightsOn && dimmerRaw != prevDimmerRaw))) {
-    prevLightsOn = lightsOn;
-    prevDimmerRaw = dimmerRaw;
-    ledcWrite(0, getTargetBacklight());
-  }
+  // Визначаємо, чи має екран зараз світитися за сукупністю всіх 4 правил:
+  bool keepAwake = ignitionOn ||                         // Запалювання увімкнено -> світиться постійно
+                   lightsOn ||                           // Габарити увімкнені -> світиться постійно (окремо)
+                   (now < ignOffSleepUntil) ||           // 3 секунди після вимкнення запалювання
+                   (now < doorWakeUntil);                // 4 секунди після відкриття/закриття дверей
 
-  // 4. Засинаємо лише на стоянці (швидкість 0, запалювання вимкнено і в шині LS-CAN тиша понад 15 сек)
-  if (!isSleeping && !ignitionOn && vehicleSpeed == 0 && (millis() - lastCanActivity >= CAN_SLEEP_TIMEOUT_MS)) {
-    enterStandbySleep();
+  if (keepAwake) {
+    if (isSleeping) {
+      wakeUpQuietly();
+    }
+  } else {
+    if (!isSleeping) {
+      enterStandbySleep();
+    }
   }
 
   if (isSleeping) {
+    prevLightsOn = lightsOn;
+    prevDimmerRaw = dimmerRaw;
     delay(20);
     return;
+  }
+
+  // Оновлення яскравості при вмиканні/вимиканні габаритів або прокрутці коліщатка
+  if (lightsOn != prevLightsOn || (lightsOn && dimmerRaw != prevDimmerRaw)) {
+    prevLightsOn = lightsOn;
+    prevDimmerRaw = dimmerRaw;
+    ledcWrite(0, getTargetBacklight());
   }
 
   if (millis() - lastTripCalc >= 1000) {
