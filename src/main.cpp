@@ -15,7 +15,7 @@ const int RESET_BTN_PIN = 26;
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 
-const long INITIAL_TOTAL_ODO = 357537;
+const long INITIAL_TOTAL_ODO = 357700;
 
 #define COL_BG         0x0000
 #define COL_AMBER      0xD260
@@ -383,8 +383,6 @@ void readLSCAN() {
         break;
 
       case 0x170:
-        // Біт 0x04 активний ТІЛЬКИ при повному увімкненні запалювання (0x54 / 0x74),
-        // а при простому вставлянні ключа (0x20 / 0x30) дорівнює 0
         if (len >= 1) {
           ignitionOn = ((buf[0] & 0x04) != 0);
           canSynced = true;
@@ -466,25 +464,123 @@ void checkHardwareResetButton() {
   }
 }
 
+// --- КУТАСТИЙ АВТОМОБІЛЬНИЙ ТЕХНО-ШРИФТ OPEL OPC (З ФАСКАМИ 45°) ---
+// Бітова маска 7 сегментів: A(1)=верх, B(2)=верх-право, C(4)=низ-право, D(8)=низ, E(16)=низ-ліво, F(32)=верх-ліво, G(64)=центр
+const uint8_t OPC_DIGIT_MAP[10] = {
+  0x3F, // 0: A B C D E F
+  0x06, // 1: B C
+  0x5B, // 2: A B D E G
+  0x4F, // 3: A B C D G
+  0x66, // 4: B C F G
+  0x6D, // 5: A C D F G
+  0x7D, // 6: A C D E F G
+  0x07, // 7: A B C
+  0x7F, // 8: A B C D E F G
+  0x6F  // 9: A B C D F G
+};
+
+// Малювання рубленого сегмента зі скошеними кутами під 45°
+void drawBevelHSeg(TFT_eSprite& spr, int x, int y, int len, int th, uint16_t col) {
+  int half = th / 2;
+  for (int row = 0; row < th; row++) {
+    int inset = abs(row - half);
+    int x0 = x + inset;
+    int w = len - 2 * inset;
+    if (w > 0) spr.drawFastHLine(x0, y + row, w, col);
+  }
+}
+
+void drawBevelVSeg(TFT_eSprite& spr, int x, int y, int len, int th, uint16_t col) {
+  int half = th / 2;
+  for (int colIdx = 0; colIdx < th; colIdx++) {
+    int inset = abs(colIdx - half);
+    int y0 = y + inset;
+    int h = len - 2 * inset;
+    if (h > 0) spr.drawFastVLine(x + colIdx, y0, h, col);
+  }
+}
+
+void drawOpcGlyph(TFT_eSprite& spr, char ch, int x, int y, int gw, int gh, int th, uint16_t col) {
+  if (ch == '.') {
+    spr.fillRect(x, y + gh - th, th, th, col);
+    return;
+  }
+  if (ch == '-') {
+    drawBevelHSeg(spr, x + 2, y + (gh - th) / 2, gw - 4, th, col);
+    return;
+  }
+  if (ch == 'k') {
+    int midY = y + gh / 2;
+    spr.fillRect(x, y + 3, th, gh - 3, col);
+    for (int i = 0; i < th; i++) {
+      spr.drawLine(x + th, midY - 1 + i, x + gw - 1, y + 5 + i, col);
+      spr.drawLine(x + th, midY - 1 + i, x + gw - 1, y + gh - th + i, col);
+    }
+    return;
+  }
+  if (ch == 'm') {
+    int topY = y + gh / 3;
+    int h = gh - gh / 3;
+    spr.fillRect(x, topY, th, h, col);
+    spr.fillRect(x + (gw - th) / 2, topY + 2, th, h - 2, col);
+    spr.fillRect(x + gw - th, topY + 2, th, h - 2, col);
+    spr.fillRect(x, topY, gw - 1, th, col);
+    return;
+  }
+  if (ch < '0' || ch > '9') return;
+
+  uint8_t mask = OPC_DIGIT_MAP[ch - '0'];
+  int halfH = gh / 2;
+  int midY = y + halfH - th / 2;
+  int vLenTop = midY - y - 1;
+  int vLenBot = (y + gh - th) - midY - 1;
+
+  if (mask & 0x01) drawBevelHSeg(spr, x + 1, y, gw - 2, th, col);                  // A
+  if (mask & 0x02) drawBevelVSeg(spr, x + gw - th, y + 1, vLenTop, th, col);      // B
+  if (mask & 0x04) drawBevelVSeg(spr, x + gw - th, midY + 1, vLenBot, th, col);   // C
+  if (mask & 0x08) drawBevelHSeg(spr, x + 1, y + gh - th, gw - 2, th, col);       // D
+  if (mask & 0x10) drawBevelVSeg(spr, x, midY + 1, vLenBot, th, col);             // E
+  if (mask & 0x20) drawBevelVSeg(spr, x, y + 1, vLenTop, th, col);                // F
+  if (mask & 0x40) drawBevelHSeg(spr, x + 2, midY, gw - 4, th, col);              // G
+}
+
 void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t color, uint8_t datum, int fontSize) {
   numSpr.createSprite(w, h);
   numSpr.fillSprite(COL_BG);
-  numSpr.setTextColor(color, COL_BG);
-  numSpr.setTextDatum(datum);
 
+  int gw, gh, th, gap;
   if (fontSize == 8) {
-    numSpr.setTextFont(8);
+    gw = 42; gh = 74; th = 9; gap = 8;   // Великий спідометр по центру
   } else if (fontSize == 18) {
-    numSpr.setFreeFont(&FreeSansBold18pt7b);
+    gw = 16; gh = 26; th = 4; gap = 4;   // Верхні ОЖ/АКБ, запас ходу, пробіги
   } else if (fontSize == 9) {
-    numSpr.setFreeFont(&FreeSansBold9pt7b);
+    gw = 10; gh = 16; th = 2; gap = 3;
   } else {
-    numSpr.setFreeFont(&FreeSansBold12pt7b);
+    gw = 13; gh = 21; th = 3; gap = 3;   // Паливний БК (FUEL, USED, AVG, INST)
   }
 
-  int tx = (datum == MC_DATUM) ? (w / 2) : ((datum == MR_DATUM) ? w : 0);
-  int ty = h / 2;
-  numSpr.drawString(text, tx, ty);
+  int len = strlen(text);
+  int totalW = 0;
+  for (int i = 0; i < len; i++) {
+    char c = text[i];
+    int cw = (c == '.') ? (th + 1) : ((c == ' ') ? (gw / 2) : gw);
+    totalW += cw + ((i < len - 1) ? gap : 0);
+  }
+
+  int curX = 0;
+  if (datum == MC_DATUM) curX = (w - totalW) / 2;
+  else if (datum == MR_DATUM) curX = w - totalW;
+  int curY = (h - gh) / 2;
+
+  for (int i = 0; i < len; i++) {
+    char c = text[i];
+    int cw = (c == '.') ? (th + 1) : ((c == ' ') ? (gw / 2) : gw);
+    if (c != ' ') {
+      drawOpcGlyph(numSpr, c, curX, curY, cw, gh, th, color);
+    }
+    curX += cw + gap;
+  }
+
   numSpr.pushSprite(x, y);
   numSpr.deleteSprite();
 }
@@ -707,7 +803,6 @@ void setup() {
   tft.fillScreen(COL_BG);
   delay(80);
 
-  // Старт у тихому стані очікування першого пакета з CAN
   isSleeping = true;
   tft.writecommand(0x28);
   delay(20);
@@ -732,14 +827,11 @@ void loop() {
 
   unsigned long now = millis();
 
-  // 1. Повне прокидання із заставкою OPEL ZAFIRA — ТІЛЬКИ при увімкненні повного запалювання!
   if (ignitionOn && !prevIgnitionOn) {
     doorWakeUntil = 0;
     wakeUpWithSplash();
   }
 
-  // 2. Відкриття або закриття дверей / багажника (при вимкненому запалюванні)
-  // Вмикається БЕЗ заставки на 4 секунди і тухне
   if (!ignitionOn && (doorMask != oldDoors)) {
     doorWakeUntil = now + 4000;
     if (isSleeping) {
@@ -747,7 +839,6 @@ void loop() {
     }
   }
 
-  // 3. Незалежний режим габаритів (при вимкненому запалюванні)
   if (!ignitionOn && lightsOn && !prevLightsOn) {
     if (isSleeping) {
       wakeUpQuietly();
@@ -756,10 +847,6 @@ void loop() {
 
   prevIgnitionOn = ignitionOn;
 
-  // Визначаємо, чи має екран світитися:
-  // - повне запалювання увімкнено (як тільки вимкнув запалювання -> миттєво гасне!)
-  // - габарити увімкнені
-  // - або тривають 4 секунди після відкриття/закриття дверей
   bool keepAwake = ignitionOn ||
                    lightsOn ||
                    (now < doorWakeUntil);
@@ -781,7 +868,6 @@ void loop() {
     return;
   }
 
-  // Оновлення яскравості при вмиканні/вимиканні габаритів або прокрутці коліщатка
   if (lightsOn != prevLightsOn || (lightsOn && dimmerRaw != prevDimmerRaw)) {
     prevLightsOn = lightsOn;
     prevDimmerRaw = dimmerRaw;
