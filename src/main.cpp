@@ -19,8 +19,8 @@ const int MCP_CS_PIN = 5;
 const int BL_PIN = 32;
 const int RESET_BTN_PIN = 26;
 
-const gpio_num_t HSCAN_TX_PIN = GPIO_NUM_22;
-const gpio_num_t HSCAN_RX_PIN = GPIO_NUM_21;
+const gpio_num_t HSCAN_TX_PIN = GPIO_NUM_21;
+const gpio_num_t HSCAN_RX_PIN = GPIO_NUM_22;
 
 MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
@@ -193,7 +193,7 @@ void drawHsCanBadge(int state) {
   tft.fillRect(72, 27, 20, 11, COL_BG);
   if (state == 0) return;
   tft.setTextFont(1); tft.setTextSize(1);
-  if (state == 1) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("MS", 74, 28); }
+  if (state == 1) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("HS", 74, 28); }
   else { tft.setTextColor(COL_RED, COL_BG); tft.drawString("ER", 74, 28); }
 }
 
@@ -399,15 +399,9 @@ void stopWifiOta() {
 void toggleWifiOta() { if (wifiOtaActive) stopWifiOta(); else startWifiOta(); }
 
 void initHSCAN() {
-  // Налаштування таймінгів на 95.238 кбіт/с (Opel MS-CAN: Зелений + Білий проводи)
+  // Моторна шина Opel Zafira B HS-CAN (500 кбіт/с) на GPIO 21 (CTX) / GPIO 22 (CRX)
   twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_LISTEN_ONLY);
-  twai_timing_config_t t_config = {
-    .brp = 42,
-    .tseg_1 = 15,
-    .tseg_2 = 4,
-    .sjw = 3,
-    .triple_sampling = false
-  };
+  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
   twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
   if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
     if (twai_start() == ESP_OK) hsCanReady = true;
@@ -425,6 +419,14 @@ void readHSCAN() {
   twai_message_t msg;
   while (twai_receive(&msg, 0) == ESP_OK) {
     lastHsCanPacket = millis();
+    if (msg.extd) continue;
+    if (msg.identifier == 0x108 && msg.data_length_code >= 6) {
+      uint16_t rawSpd = ((uint16_t)msg.data[4] << 8) | msg.data[5];
+      vehicleSpeed = rawSpd / 128;
+    } else if (msg.identifier == 0x145 && msg.data_length_code >= 4) {
+      int t = (int)msg.data[3] - 40;
+      if (t > -30 && t < 150) coolantTemp = t;
+    }
   }
 }
 
@@ -438,8 +440,10 @@ void readLSCAN() {
     switch (id) {
       case 0x108:
         if (len >= 6) {
-          uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
-          vehicleSpeed = rawSpd / 128;
+          if (millis() - lastHsCanPacket > 1000) {
+            uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
+            vehicleSpeed = rawSpd / 128;
+          }
           if (vehicleSpeed >= 5) {
             float estLph = 1.2f + (vehicleSpeed * 0.068f);
             instConsLph = instConsLph * 0.85f + estLph * 0.15f;
@@ -450,7 +454,7 @@ void readLSCAN() {
         }
         break;
       case 0x145:
-        if (len >= 4) {
+        if (len >= 4 && (millis() - lastHsCanPacket > 1000)) {
           int t = (int)buf[3] - 40;
           if (t > -30 && t < 150) coolantTemp = t;
         }
@@ -500,6 +504,180 @@ void checkHardwareResetButton() {
     else if (!hwBtnResetDone && (millis() - hwBtnPressStart >= 1500)) { hwBtnResetDone = true; resetTripCounter(); }
   } else { hwBtnPressStart = 0; hwBtnResetDone = false; }
 }
+const uint8_t OPC_DIGIT_MAP[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+
+void drawBevelHSeg(TFT_eSprite& spr, int x, int y, int len, int th, uint16_t col) {
+  int half = th / 2;
+  for (int row = 0; row < th; row++) {
+    int inset = abs(row - half), w = len - 2 * inset;
+    if (w > 0) spr.drawFastHLine(x + inset, y + row, w, col);
+  }
+}
+
+void drawBevelVSeg(TFT_eSprite& spr, int x, int y, int len, int th, uint16_t col) {
+  int half = th / 2;
+  for (int colIdx = 0; colIdx < th; colIdx++) {
+    int inset = abs(colIdx - half), h = len - 2 * inset;
+    if (h > 0) spr.drawFastVLine(x + colIdx, y + inset, h, col);
+  }
+}
+
+void drawOpcGlyph(TFT_eSprite& spr, char ch, int x, int y, int gw, int gh, int th, uint16_t col) {
+  if (ch == '.') { spr.fillRect(x, y + gh - th, th, th, col); return; }
+  if (ch == '-') { drawBevelHSeg(spr, x + 2, y + (gh - th) / 2, gw - 4, th, col); return; }
+  if (ch == 'k') {
+    int midY = y + gh / 2; spr.fillRect(x, y + 3, th, gh - 3, col);
+    for (int i = 0; i < th; i++) { spr.drawLine(x + th, midY - 1 + i, x + gw - 1, y + 5 + i, col); spr.drawLine(x + th, midY - 1 + i, x + gw - 1, y + gh - th + i, col); }
+    return;
+  }
+  if (ch == 'm') {
+    int topY = y + gh / 3, h = gh - gh / 3;
+    spr.fillRect(x, topY, th, h, col); spr.fillRect(x + (gw - th) / 2, topY + 2, th, h - 2, col);
+    spr.fillRect(x + gw - th, topY + 2, th, h - 2, col); spr.fillRect(x, topY, gw - 1, th, col);
+    return;
+  }
+  if (ch < '0' || ch > '9') return;
+  uint8_t mask = OPC_DIGIT_MAP[ch - '0'];
+  int midY = y + (gh / 2) - th / 2, vLenTop = midY - y - 1, vLenBot = (y + gh - th) - midY - 1;
+  if (mask & 0x01) drawBevelHSeg(spr, x + 1, y, gw - 2, th, col);
+  if (mask & 0x02) drawBevelVSeg(spr, x + gw - th, y + 1, vLenTop, th, col);
+  if (mask & 0x04) drawBevelVSeg(spr, x + gw - th, midY + 1, vLenBot, th, col);
+  if (mask & 0x08) drawBevelHSeg(spr, x + 1, y + gh - th, gw - 2, th, col);
+  if (mask & 0x10) drawBevelVSeg(spr, x, midY + 1, vLenBot, th, col);
+  if (mask & 0x20) drawBevelVSeg(spr, x, y + 1, vLenTop, th, col);
+  if (mask & 0x40) drawBevelHSeg(spr, x + 2, midY, gw - 4, th, col);
+}
+
+void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t color, uint8_t datum, int fontSize) {
+  numSpr.createSprite(w, h); numSpr.fillSprite(COL_BG);
+  int gw = (fontSize == 8) ? 42 : ((fontSize == 18) ? 16 : ((fontSize == 9) ? 10 : 13));
+  int gh = (fontSize == 8) ? 74 : ((fontSize == 18) ? 26 : ((fontSize == 9) ? 16 : 21));
+  int th = (fontSize == 8) ? 9 : ((fontSize == 18) ? 4 : ((fontSize == 9) ? 2 : 3));
+  int gap = (fontSize == 8) ? 8 : ((fontSize == 18) ? 4 : 3);
+  int len = strlen(text), totalW = 0;
+  for (int i = 0; i < len; i++) { char c = text[i]; totalW += ((c == '.') ? (th + 1) : ((c == ' ') ? (gw / 2) : gw)) + ((i < len - 1) ? gap : 0); }
+  int curX = (datum == MC_DATUM) ? ((w - totalW) / 2) : ((datum == MR_DATUM) ? (w - totalW) : 0), curY = (h - gh) / 2;
+  for (int i = 0; i < len; i++) {
+    char c = text[i]; int cw = (c == '.') ? (th + 1) : ((c == ' ') ? (gw / 2) : gw);
+    if (c != ' ') drawOpcGlyph(numSpr, c, curX, curY, cw, gh, th, color);
+    curX += cw + gap;
+  }
+  numSpr.pushSprite(x, y); numSpr.deleteSprite();
+}
+
+void setupCenterArea() {
+  tft.fillRect(16, 52, 208, 166, COL_BG);
+  if (wifiOtaActive) { drawWifiQrScreen(); return; }
+  if (doorMask != 0) { drawCarDoors(doorMask); return; }
+  if (centerPage == 0) {
+    tft.setTextDatum(MC_DATUM); tft.setFreeFont(&FreeSansBold9pt7b); tft.setTextColor(COL_AMBER, COL_BG);
+    tft.drawString("km/h", 120, 196); tft.setTextDatum(TL_DATUM); prevSpeed = -999;
+  } else {
+    tft.setTextFont(1); tft.setTextSize(1); tft.setTextColor(COL_AMBER, COL_BG);
+    tft.setTextDatum(TL_DATUM); tft.drawString("FUEL L", 16, 56);
+    tft.setTextDatum(TR_DATUM); tft.drawString("USED L", 224, 56);
+    tft.drawFastVLine(120, 56, 44, COL_AMBER);
+    tft.setTextDatum(TL_DATUM); tft.drawString("AVG L/100", 16, 164);
+    tft.setTextDatum(TR_DATUM); tft.drawString((vehicleSpeed == 0) ? "INST L/h  " : "INST L/100", 224, 164);
+    tft.drawFastVLine(120, 164, 44, COL_AMBER); tft.setTextDatum(TL_DATUM);
+    prevFuelX10 = prevUsedX10 = prevRange = prevAvgConsX10 = prevInstConsX10 = -999;
+  }
+}
+
+void drawStaticLayout() { tft.fillScreen(COL_BG); drawGradientLine(44); drawGradientLine(223); setupCenterArea(); }
+
+void updateValues(bool forceRedraw) {
+  char buf[24];
+  if (forceRedraw || coolantTemp != prevCoolant) {
+    prevCoolant = coolantTemp;
+    uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : COL_AMBER;
+    drawThermometerIcon(8, 12, tempCol); sprintf(buf, "%d", coolantTemp);
+    drawSmoothField(26, 6, 46, 32, buf, tempCol, ML_DATUM, 18);
+  }
+  int hsState = (lastHsCanPacket > 0 && (millis() - lastHsCanPacket < 1500)) ? 1 : ((hsErrCount > 0) ? 2 : 0);
+  if (forceRedraw || hsState != prevHsCanState) { prevHsCanState = hsState; drawHsCanBadge(hsState); }
+  bool wifiChanged = ((int)wifiOtaActive != prevWifiOtaState);
+  if (forceRedraw || (int)lowBeamOn != prevLowBeam || wifiChanged) {
+    prevLowBeam = (int)lowBeamOn; prevWifiOtaState = (int)wifiOtaActive;
+    if (wifiOtaActive) { drawLowBeamIcon(93, 12, lowBeamOn); drawWifiIcon(135, 16, true); }
+    else { drawWifiIcon(135, 16, false); drawLowBeamIcon(103, 12, lowBeamOn); }
+  }
+  int voltX10 = (int)(batteryVolt * 10.0 + 0.5);
+  if (forceRedraw || voltX10 != prevVoltX10) {
+    prevVoltX10 = voltX10;
+    uint16_t voltCol = (batteryVolt > 5.0 && (batteryVolt < 12.0 || batteryVolt > 15.2)) ? COL_RED : COL_AMBER;
+    sprintf(buf, "%.1f", batteryVolt); drawSmoothField(138, 6, 70, 32, buf, voltCol, MR_DATUM, 18);
+    drawBatteryIcon(212, 13, voltCol);
+  }
+  if (forceRedraw || wifiChanged || doorMask != prevDoorMask || centerPage != prevCenterPage) {
+    prevDoorMask = doorMask; prevCenterPage = centerPage; setupCenterArea();
+  }
+  if (!wifiOtaActive && doorMask == 0) {
+    if (centerPage == 0) {
+      if (forceRedraw || vehicleSpeed != prevSpeed) { prevSpeed = vehicleSpeed; sprintf(buf, "%d", vehicleSpeed); drawSmoothField(20, 88, 200, 84, buf, COL_AMBER, MC_DATUM, 8); }
+    } else {
+      int fuelX10 = (int)(fuelLiters * 10.0 + 0.5);
+      if (forceRedraw || fuelX10 != prevFuelX10) { prevFuelX10 = fuelX10; sprintf(buf, "%.1f", fuelLiters); drawSmoothField(16, 70, 96, 28, buf, (fuelLiters <= 7.0f) ? COL_RED : COL_AMBER, ML_DATUM, 12); }
+      int usedX10 = (int)(usedFuelLiters * 10.0 + 0.5);
+      if (forceRedraw || usedX10 != prevUsedX10) { prevUsedX10 = usedX10; sprintf(buf, "%.1f", (float)usedFuelLiters); drawSmoothField(128, 70, 96, 28, buf, COL_AMBER, MR_DATUM, 12); }
+      rangeKm = (int)((fuelLiters / avgConsumption) * 100.0f + 0.5f);
+      if (forceRedraw || rangeKm != prevRange) { prevRange = rangeKm; sprintf(buf, "%d km", rangeKm); drawSmoothField(24, 114, 192, 36, buf, COL_AMBER, MC_DATUM, 18); }
+      int avgX10 = (int)(avgConsumption * 10.0 + 0.5);
+      if (forceRedraw || avgX10 != prevAvgConsX10) { prevAvgConsX10 = avgX10; sprintf(buf, "%.1f", avgConsumption); drawSmoothField(16, 178, 96, 28, buf, COL_AMBER, ML_DATUM, 12); }
+      float showInst = (vehicleSpeed == 0) ? instConsLph : instConsL100;
+      int instX10 = (int)(showInst * 10.0 + 0.5) + ((vehicleSpeed == 0) ? 1000 : 0);
+      if (forceRedraw || instX10 != prevInstConsX10) {
+        prevInstConsX10 = instX10;
+        tft.setTextFont(1); tft.setTextSize(1); tft.setTextColor(COL_AMBER, COL_BG); tft.setTextDatum(TR_DATUM);
+        tft.drawString((vehicleSpeed == 0) ? "INST L/h  " : "INST L/100", 224, 164); tft.setTextDatum(TL_DATUM);
+        sprintf(buf, "%.1f", showInst); drawSmoothField(128, 178, 96, 28, buf, COL_AMBER, MR_DATUM, 12);
+      }
+    }
+  }
+  long tripX10 = (long)(tripOdo * 10.0 + 0.5);
+  if (forceRedraw || tripX10 != prevTripX10) { prevTripX10 = tripX10; sprintf(buf, "%.1f", tripOdo); drawSmoothField(32, 238, 176, 34, buf, COL_AMBER, MC_DATUM, 18); }
+  totalOdo = (long)exactTotalOdo;
+  if (forceRedraw || totalOdo != prevOdo) { prevOdo = totalOdo; sprintf(buf, "%06ld", totalOdo); drawSmoothField(32, 278, 176, 34, buf, COL_AMBER, MC_DATUM, 18); }
+}
+
+void enterStandbySleep() {
+  if (isSleeping) return;
+  isSleeping = true; stopWifiOta();
+  if (odoDirty) saveOdoToMemory();
+  for (int b = getTargetBacklight(); b >= 0; b -= 15) { ledcWrite(0, b); delay(12); }
+  ledcWrite(0, 0); tft.fillScreen(COL_BG); tft.writecommand(0x28); delay(20); tft.writecommand(0x10); delay(50);
+}
+
+void wakeUpQuietly() {
+  if (!isSleeping) return;
+  isSleeping = false; tft.writecommand(0x11); delay(120); tft.writecommand(0x29); tft.fillScreen(COL_BG);
+  drawStaticLayout(); updateValues(true); ledcWrite(0, getTargetBacklight());
+}
+
+void wakeUpWithSplash() {
+  if (isSleeping) { isSleeping = false; tft.writecommand(0x11); delay(120); tft.writecommand(0x29); }
+  drawOpelSplash(); drawStaticLayout(); updateValues(true);
+}
+
+void setup() {
+  pinMode(BL_PIN, OUTPUT); digitalWrite(BL_PIN, LOW); Serial.begin(115200); pinMode(RESET_BTN_PIN, INPUT_PULLUP);
+  prefs.begin("bc_opel", false);
+  tripOdo = prefs.getFloat("tripOdo", 0.0f); exactTotalOdo = prefs.getDouble("totalOdo", (double)INITIAL_TOTAL_ODO);
+  usedFuelLiters = prefs.getDouble("usedFuel", 0.0); avgConsumption = prefs.getFloat("avgCons", 7.8f);
+  WiFi.mode(WIFI_OFF); ledcSetup(0, 5000, 8); ledcAttachPin(BL_PIN, 0); ledcWrite(0, 0);
+  tft.init(); tft.setRotation(2); tft.fillScreen(COL_BG); delay(80);
+  isSleeping = true; tft.writecommand(0x28); delay(20); tft.writecommand(0x10);
+  if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) { LS_CAN.setMode(MCP_NORMAL); lsCanReady = true; }
+  initHSCAN();
+}
+
+void loop() {
+  uint8_t oldDoors = doorMask;
+  readHSCAN(); readLSCAN(); checkHardwareResetButton();
+  if (wifiOtaActive) { dnsServer.processNextRequest(); otaServer.handleClient(); }
+  if (!canSynced) { delay(20); return; }
+  unsigned long now = millis();
+  if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
 const uint8_t OPC_DIGIT_MAP[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
 
 void drawBevelHSeg(TFT_eSprite& spr, int x, int y, int len, int th, uint16_t col) {
