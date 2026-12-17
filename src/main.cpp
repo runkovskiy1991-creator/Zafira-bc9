@@ -28,6 +28,13 @@ bool hsCanReady = false;
 unsigned long lastHsCanPacket = 0;
 uint32_t hsErrCount = 0;
 int prevHsCanState = -1;
+volatile uint32_t rx22PulseCount = 0;
+uint32_t prevRx22PulseCount = 0;
+unsigned long lastRx22PulseMs = 0;
+
+void IRAM_ATTR onRx22Pulse() {
+  rx22PulseCount++;
+}
 
 const long INITIAL_TOTAL_ODO = 357537;
 
@@ -96,7 +103,6 @@ unsigned long doorWakeUntil = 0;
 bool isSleeping = false;
 unsigned long hwBtnPressStart = 0;
 bool hwBtnResetDone = false;
-
 uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
@@ -188,11 +194,12 @@ void drawWifiIcon(int x, int y, bool active) {
 }
 
 void drawHsCanBadge(int state) {
-  tft.fillRect(72, 27, 20, 11, COL_BG);
+  tft.fillRect(72, 27, 22, 11, COL_BG);
   if (state == 0) return;
   tft.setTextFont(1); tft.setTextSize(1);
   if (state == 1) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("HS", 74, 28); }
-  else { tft.setTextColor(COL_RED, COL_BG); tft.drawString("ER", 74, 28); }
+  else if (state == 2) { tft.setTextColor(COL_RED, COL_BG); tft.drawString("ER", 74, 28); }
+  else { tft.setTextColor(COL_WIFI_BLUE, COL_BG); tft.drawString("IMP", 72, 28); }
 }
 void qrPutFinder(uint8_t m[29][29], int r0, int c0) {
   for (int r = -1; r <= 7; r++) {
@@ -402,9 +409,15 @@ void initHSCAN() {
   if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
     if (twai_start() == ESP_OK) hsCanReady = true;
   }
+  attachInterrupt(digitalPinToInterrupt(HSCAN_RX_PIN), onRx22Pulse, FALLING);
 }
 
 void readHSCAN() {
+  uint32_t curPulses = rx22PulseCount;
+  if (curPulses != prevRx22PulseCount) {
+    prevRx22PulseCount = curPulses;
+    lastRx22PulseMs = millis();
+  }
   if (!hsCanReady) return;
   twai_status_info_t status;
   if (twai_get_status_info(&status) == ESP_OK) {
@@ -590,7 +603,7 @@ void updateValues(bool forceRedraw) {
     drawThermometerIcon(8, 12, tempCol); sprintf(buf, "%d", coolantTemp);
     drawSmoothField(26, 6, 46, 32, buf, tempCol, ML_DATUM, 18);
   }
-  int hsState = (lastHsCanPacket > 0 && (millis() - lastHsCanPacket < 1500)) ? 1 : ((hsErrCount > 0) ? 2 : 0);
+  int hsState = (lastHsCanPacket > 0 && (millis() - lastHsCanPacket < 1500)) ? 1 : ((hsErrCount > 0) ? 2 : ((lastRx22PulseMs > 0 && (millis() - lastRx22PulseMs < 1500)) ? 3 : 0));
   if (forceRedraw || hsState != prevHsCanState) { prevHsCanState = hsState; drawHsCanBadge(hsState); }
   bool wifiChanged = ((int)wifiOtaActive != prevWifiOtaState);
   if (forceRedraw || (int)lowBeamOn != prevLowBeam || wifiChanged) {
@@ -673,7 +686,7 @@ void loop() {
   if (wifiOtaActive) { dnsServer.processNextRequest(); otaServer.handleClient(); }
   if (!canSynced) { delay(20); return; }
   unsigned long now = millis();
-  if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
+if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
 if (!ignitionOn && (doorMask != oldDoors)) { doorWakeUntil = now + 4000; if (isSleeping) wakeUpQuietly(); }
 if (!ignitionOn && lightsOn && !prevLightsOn) { if (isSleeping) wakeUpQuietly(); }
 prevIgnitionOn = ignitionOn;
