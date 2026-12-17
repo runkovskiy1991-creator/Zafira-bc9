@@ -578,8 +578,10 @@ void stopWifiOta() {
 }
 
 void toggleWifiOta() { if (wifiOtaActive) stopWifiOta(); else startWifiOta(); }
+uint32_t hsErrCount = 0;
+
 void initHSCAN() {
-  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_LISTEN_ONLY);
+  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_NORMAL);
   twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
   twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
@@ -592,103 +594,31 @@ void initHSCAN() {
 
 void readHSCAN() {
   if (!hsCanReady) return;
+
+  twai_status_info_t status;
+  if (twai_get_status_info(&status) == ESP_OK) {
+    hsErrCount = status.bus_error_count + status.rx_missed_count;
+    if (status.state == TWAI_STATE_BUS_OFF) {
+      twai_initiate_recovery();
+    } else if (status.state == TWAI_STATE_STOPPED) {
+      twai_start();
+    }
+  }
+
   twai_message_t msg;
   while (twai_receive(&msg, 0) == ESP_OK) {
     lastHsCanPacket = millis();
     if (msg.extd) continue;
 
-    // Швидкість авто на HS-CAN (500 кбіт/с)
     if (msg.identifier == 0x108 && msg.data_length_code >= 6) {
       uint16_t rawSpd = ((uint16_t)msg.data[4] << 8) | msg.data[5];
       vehicleSpeed = rawSpd / 128;
     }
-    // Температура ОЖ на HS-CAN (якщо прийшла з двигуна)
     else if (msg.identifier == 0x145 && msg.data_length_code >= 4) {
       int t = (int)msg.data[3] - 40;
       if (t > -30 && t < 150) coolantTemp = t;
     }
   }
-}
-
-void readLSCAN() {
-  if (!lsCanReady) return;
-  long unsigned int rxId;
-  unsigned char len = 0;
-  unsigned char buf[8];
-
-  while (LS_CAN.checkReceive() == CAN_MSGAVAIL) {
-    LS_CAN.readMsgBuf(&rxId, &len, buf);
-    uint32_t id = rxId & 0x1FFFFFFF;
-
-    switch (id) {
-      case 0x108:
-        if (len >= 6) {
-          // Якщо HS-CAN активна — швидкість іде з неї, інакше беремо з LS-CAN
-          if (millis() - lastHsCanPacket > 1000) {
-            uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
-            vehicleSpeed = rawSpd / 128;
-          }
-          if (vehicleSpeed >= 5) {
-            float estLph = 1.2f + (vehicleSpeed * 0.068f);
-            instConsLph = instConsLph * 0.85f + estLph * 0.15f;
-            float curL100 = (instConsLph / (float)vehicleSpeed) * 100.0f;
-            instConsL100 = instConsL100 * 0.85f + curL100 * 0.15f;
-            avgConsumption = avgConsumption * 0.995f + curL100 * 0.005f;
-          } else {
-            instConsLph = 0.8f;
-          }
-        }
-        break;
-      case 0x145:
-        if (len >= 4 && (millis() - lastHsCanPacket > 1000)) {
-          int t = (int)buf[3] - 40;
-          if (t > -30 && t < 150) coolantTemp = t;
-        }
-        break;
-      case 0x170:
-        if (len >= 1) { ignitionOn = ((buf[0] & 0x04) != 0); canSynced = true; }
-        break;
-      case 0x175:
-        if (len >= 6) {
-          bool phonePressed = ((buf[5] & 0x50) == 0x50);
-          if (phonePressed) {
-            if (!phoneBtnPressed) { phoneBtnPressed = true; phoneBtnDownMs = millis(); phoneLongHandled = false; }
-            else if (!phoneLongHandled && (millis() - phoneBtnDownMs >= 5000)) { phoneLongHandled = true; toggleWifiOta(); }
-          } else if (phoneBtnPressed) {
-            if (!phoneLongHandled && (millis() - phoneBtnDownMs >= 50) && !wifiOtaActive) centerPage = (centerPage + 1) % 2;
-            phoneBtnPressed = false;
-          }
-        }
-        break;
-      case 0x230:
-        if (len >= 3) { doorMask = buf[2] & 0x7F; canSynced = true; }
-        break;
-      case 0x295:
-        if (len >= 4) dimmerRaw = buf[3];
-        break;
-      case 0x305:
-        if (len >= 3) { lightsOn = ((buf[2] & 0xE0) != 0); lowBeamOn = ((buf[2] & 0x80) != 0); canSynced = true; }
-        break;
-      case 0x375:
-        if (len >= 2 && buf[0] == 0x00 && buf[1] >= 10 && buf[1] <= 165) {
-          float rawLiters = buf[1] / 2.7f;
-          if (!fuelInitialized) { fuelLiters = rawLiters; fuelInitialized = true; }
-          else if (fabsf(rawLiters - fuelLiters) < 12.0f) fuelLiters = fuelLiters * 0.96f + rawLiters * 0.04f;
-        }
-        break;
-      case 0x500:
-        if (len >= 2 && buf[1] > 60 && buf[1] < 140) batteryVolt = buf[1] * 0.128f;
-        break;
-    }
-  }
-}
-
-void checkHardwareResetButton() {
-  if (digitalRead(RESET_BTN_PIN) == LOW) {
-    doorWakeUntil = millis() + 4000;
-    if (hwBtnPressStart == 0) { hwBtnPressStart = millis(); hwBtnResetDone = false; }
-    else if (!hwBtnResetDone && (millis() - hwBtnPressStart >= 1500)) { hwBtnResetDone = true; resetTripCounter(); }
-  } else { hwBtnPressStart = 0; hwBtnResetDone = false; }
 }
 const uint8_t OPC_DIGIT_MAP[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
 
