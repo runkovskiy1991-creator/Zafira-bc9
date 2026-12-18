@@ -745,53 +745,41 @@ void updateValues(bool forceRedraw) {
         prevInstConsX10 = instX10;
         tft.setTextFont(1); tft.setTextSize(1); tft.setTextColor(COL_AMBER, COL_BG); tft.setTextDatum(TR_DATUM);
         tft.drawString((vehicleSpeed == 0) ? "INST L/h  " : "INST L/100", 224, 164); tft.setTextDatum(TL_DATUM);
-sprintf(buf, "%.1f", showInst); drawSmoothField(128, 178, 96, 28, buf, COL_AMBER, MR_DATUM, 12);
-}
-} else if (centerPage == 2) {
-drawEngineLivePage();
-} else {
-drawDtcDiagPage();
-}
-}
-long tripX10 = (long)(tripOdo * 10.0 + 0.5);
-if (forceRedraw || tripX10 != prevTripX10) { prevTripX10 = tripX10; sprintf(buf, "%.1f", tripOdo); drawSmoothField(32, 238, 176, 34, buf, COL_AMBER, MC_DATUM, 18); }
-totalOdo = (long)exactTotalOdo;
-if (forceRedraw || totalOdo != prevOdo) { prevOdo = totalOdo; sprintf(buf, "%06ld", totalOdo); drawSmoothField(32, 278, 176, 34, buf, COL_AMBER, MC_DATUM, 18); }
-}
-void enterStandbySleep() {
-if (isSleeping) return;
-isSleeping = true; stopWifiOta();
-if (odoDirty) saveOdoToMemory();
-for (int b = getTargetBacklight(); b >= 0; b -= 15) { ledcWrite(0, b); delay(12); }
-ledcWrite(0, 0); tft.fillScreen(COL_BG); tft.writecommand(0x28); delay(20); tft.writecommand(0x10); delay(50);
-}
-void wakeUpQuietly() {
-if (!isSleeping) return;
-isSleeping = false; tft.writecommand(0x11); delay(120); tft.writecommand(0x29); tft.fillScreen(COL_BG);
-drawStaticLayout(); updateValues(true); ledcWrite(0, getTargetBacklight());
-}
 void wakeUpWithSplash() {
 if (isSleeping) { isSleeping = false; tft.writecommand(0x11); delay(120); tft.writecommand(0x29); }
 drawOpelSplash(); drawStaticLayout(); updateValues(true);
 }
 void setup() {
 pinMode(BL_PIN, OUTPUT); digitalWrite(BL_PIN, LOW); Serial.begin(115200); pinMode(RESET_BTN_PIN, INPUT_PULLUP);
+pinMode(LS_CS_PIN, OUTPUT); digitalWrite(LS_CS_PIN, HIGH);
+pinMode(HS_CS_PIN, OUTPUT); digitalWrite(HS_CS_PIN, HIGH);
 prefs.begin("bc_opel", false);
 tripOdo = prefs.getFloat("tripOdo", 0.0f); exactTotalOdo = prefs.getDouble("totalOdo", (double)INITIAL_TOTAL_ODO);
-usedFuelLiters = prefs.getDouble("usedFuel", 0.0);
-avgConsumption = prefs.getFloat("avgCons", 7.8f);
-WiFi.mode(WIFI_OFF); ledcSetup(0, 5000, 8); ledcAttachPin(BL_PIN, 0); ledcWrite(0, 0);
-tft.init(); tft.setRotation(2); tft.fillScreen(COL_BG); delay(80);
-isSleeping = true; tft.writecommand(0x28); delay(20); tft.writecommand(0x10);
+usedFuelLiters = prefs.getDouble("usedFuel", 0.0); avgConsumption = prefs.getFloat("avgCons", 7.8f);
+WiFi.mode(WIFI_OFF); ledcSetup(0, 5000, 8); ledcAttachPin(BL_PIN, 0); ledcWrite(0, 255);
+tft.init(); tft.setRotation(2);
 if (LS_CAN.begin(MCP_ANY, CAN_33K3BPS, MCP_8MHZ) == CAN_OK) { LS_CAN.setMode(MCP_NORMAL); lsCanReady = true; }
 if (HS_CAN.begin(MCP_ANY, CAN_500KBPS, MCP_8MHZ) == CAN_OK) { HS_CAN.setMode(MCP_NORMAL); hsCanReady = true; }
+isSleeping = false;
+doorWakeUntil = millis() + 6000;
+drawOpelSplash();
+drawStaticLayout();
+updateValues(true);
 }
 void loop() {
 uint8_t oldDoors = doorMask;
 readHSCAN(); readLSCAN(); checkHardwareResetButton();
 if (wifiOtaActive) { dnsServer.processNextRequest(); otaServer.handleClient(); }
-if (!canSynced) { delay(20); return; }
 unsigned long now = millis();
+if (!canSynced) {
+if (now < doorWakeUntil || wifiOtaActive) {
+if (millis() - lastDraw >= 200) { lastDraw = millis(); updateValues(false); }
+} else if (!isSleeping) {
+enterStandbySleep();
+}
+delay(20);
+return;
+}
 if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
 if (!ignitionOn && (doorMask != oldDoors)) { doorWakeUntil = now + 4000; if (isSleeping) wakeUpQuietly(); }
 if (!ignitionOn && lightsOn && !prevLightsOn) { if (isSleeping) wakeUpQuietly(); }
