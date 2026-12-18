@@ -26,6 +26,7 @@ MCP_CAN LS_CAN(MCP_CS_PIN);
 bool lsCanReady = false;
 bool hsCanReady = false;
 unsigned long lastHsCanPacket = 0;
+unsigned long lastObdPing = 0;
 uint32_t hsErrCount = 0;
 int prevHsCanState = -1;
 volatile uint32_t rx22PulseCount = 0;
@@ -321,7 +322,7 @@ void drawCarDoors(uint8_t mask) {
       if (dy >= 1 && dy <= 3 && abs(dx) <= 13) { r = 225; g = 230; b = 235; }
       if (dy >= 1 && dy <= 4 && abs(dx) <= 2)  { r = 245; g = 248; b = 252; }
       if (dy >= 5 && dy <= 18 && nx > 0.66f && nx < 0.94f) { r = 242; g = 245; b = 250; }
-      float gTop = 29.0f + 4.5f * (nx * nx * 2.2f), gBot = 56.0f - 2.0f * (nx * nx * 2.0f), gW = 21.5f - (dy - 29) * 0.09f;
+      float gTop = 29.0f + 4.5f * (nx * nx * 2.2f), gBot = 56.0f - 2.0f * (nx * nx * 2.2f), gW = 21.5f - (dy - 29) * 0.09f;
       if (dy >= (int)gTop && dy <= (int)gBot && abs(dx) <= (int)gW) { r = 14; g = 16; b = 20; if (dy >= 31 && dy <= 33 && abs(dx) <= 14) { r = 42; g = 46; b = 52; } }
       float rW = 19.0f - ((float)(dy - 56) / 75.0f) * 3.5f;
       if (dy >= 56 && dy <= 131 && abs(dx) <= (int)rW) { if (abs(dx) >= (int)rW - 1) { r = 82; g = 92; b = 104; } else { r = 172; g = 180; b = 190; } }
@@ -402,40 +403,25 @@ void stopWifiOta() {
 
 void toggleWifiOta() { if (wifiOtaActive) stopWifiOta(); else startWifiOta(); }
 
-int hsBaudIndex = 0;
-unsigned long lastBaudSwitch = 0;
-
-void startTwaiWithBaud(int idx) {
-  if (hsCanReady) {
-    twai_stop();
-    twai_driver_uninstall();
-    hsCanReady = false;
-  }
-  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_LISTEN_ONLY);
-  twai_timing_config_t t_config;
-  if (idx == 0) {
-    t_config = TWAI_TIMING_CONFIG_500KBITS();
-  } else if (idx == 1) {
-    t_config = { .brp = 42, .tseg_1 = 15, .tseg_2 = 4, .sjw = 3, .triple_sampling = false };
-  } else if (idx == 2) {
-    t_config = TWAI_TIMING_CONFIG_125KBITS();
-  } else {
-    t_config = TWAI_TIMING_CONFIG_250KBITS();
-  }
+void initHSCAN() {
+  twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(HSCAN_TX_PIN, HSCAN_RX_PIN, TWAI_MODE_NORMAL);
+  twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
   twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
   if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK) {
-    if (twai_start() == ESP_OK) {
-      hsCanReady = true;
-      hsErrCount = 0;
-    }
+    if (twai_start() == ESP_OK) hsCanReady = true;
   }
+  attachInterrupt(digitalPinToInterrupt(HSCAN_RX_PIN), onRx22Pulse, FALLING);
 }
 
-void initHSCAN() {
-  hsBaudIndex = 0;
-  lastBaudSwitch = millis();
-  startTwaiWithBaud(hsBaudIndex);
-  attachInterrupt(digitalPinToInterrupt(HSCAN_RX_PIN), onRx22Pulse, FALLING);
+void sendObdPidQuery(uint8_t pid) {
+  if (!hsCanReady) return;
+  twai_message_t txMsg = {};
+  txMsg.identifier = 0x7DF;
+  txMsg.data_length_code = 8;
+  txMsg.data[0] = 0x02;
+  txMsg.data[1] = 0x01;
+  txMsg.data[2] = pid;
+  twai_transmit(&txMsg, 0);
 }
 
 void readHSCAN() {
@@ -446,11 +432,9 @@ void readHSCAN() {
   }
   if (!hsCanReady) return;
 
-  if ((lastHsCanPacket == 0 || millis() - lastHsCanPacket > 3000) && (millis() - lastBaudSwitch > 2500)) {
-    lastBaudSwitch = millis();
-    hsBaudIndex = (hsBaudIndex + 1) % 4;
-    startTwaiWithBaud(hsBaudIndex);
-    return;
+  if (ignitionOn && (millis() - lastObdPing >= 1000)) {
+    lastObdPing = millis();
+    sendObdPidQuery(0x00);
   }
 
   twai_status_info_t status;
@@ -720,6 +704,9 @@ void loop() {
   if (wifiOtaActive) { dnsServer.processNextRequest(); otaServer.handleClient(); }
   if (!canSynced) { delay(20); return; }
   unsigned long now = millis();
+if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
+if (!ignitionOn && (doorMask != oldDoors)) { doorWakeUntil = now + 4000; if (isSleeping) wakeUpQuietly(); }
+if (!ignitionOn && lightsOn && !prevLightsOn) { if (isSleeping) wakeUpQuietly(); }
 prevIgnitionOn = ignitionOn;
 if (ignitionOn || lightsOn || wifiOtaActive || (now < doorWakeUntil)) { if (isSleeping) wakeUpQuietly(); }
 else { if (!isSleeping) enterStandbySleep(); }
