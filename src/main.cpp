@@ -24,13 +24,14 @@ MCP_CAN HS_CAN(HS_CS_PIN);
 bool lsCanReady = false;
 bool hsCanReady = false;
 unsigned long lastHsCanPacket = 0;
-int prevHsCanState = -1;
+unsigned long lastObdSpeedMs = 0;
 
-const long INITIAL_TOTAL_ODO = 357537;
+const long INITIAL_TOTAL_ODO = 357928;
 
 #define COL_BG         0x0000
 #define COL_AMBER      0xD260
 #define COL_RED        0xF800
+#define COL_YELLOW     0xFFE0
 #define COL_WIFI_BLUE  0x3DDF
 #define COL_GREEN_OK   0x07E0
 
@@ -42,20 +43,31 @@ double exactTotalOdo = 0.0;
 long totalOdo = 0;
 float tripOdo = 0.0;
 
-float fuelLiters = 45.0f;
+float fuelLiters = 20.0f;
 bool fuelInitialized = false;
 double usedFuelLiters = 0.0;
 float instConsLph = 0.8f;
 float instConsL100 = 7.8f;
 float avgConsumption = 7.8f;
-int rangeKm = 576;
+int rangeKm = 256;
 
 int engRpm = 0;
-int engMapKpa = 0;
-int engIat = 0;
+int engMapKpa = 35;
+int engIat = 10;
 float engTiming = 0.0f;
 float engStft = 0.0f;
 float engLtft = 0.0f;
+float wheelSpd[4] = {0, 0, 0, 0};
+bool wheelDataValid = false;
+float tpmsRefRatio[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+bool tpmsCalibrated = false;
+int tpmsCalibSamples = 0;
+float tpmsCalibAcc[4] = {0, 0, 0, 0};
+int tpmsLowCounter[4] = {0, 0, 0, 0};
+int flatTireIndex = -1;
+int prevFlatTireIndex = -1;
+bool tpmsAlertDismissed = false;
+
 String dtcCodes[6];
 int dtcCount = 0;
 bool dtcClearedBanner = false;
@@ -91,6 +103,9 @@ int prevCoolant = -999, prevVoltX10 = -999, prevSpeed = -999;
 long prevTripX10 = -999, prevOdo = -999;
 int prevFuelX10 = -999, prevUsedX10 = -999, prevRange = -999;
 int prevAvgConsX10 = -999, prevInstConsX10 = -999;
+int prevEngRpm = -999, prevEngMap = -999, prevEngIat = -999;
+int prevEngTimX10 = -999, prevEngStftX10 = -999, prevEngLtftX10 = -999;
+int prevDtcHash = -999;
 
 unsigned long lastDraw = 0, lastTripCalc = 0, lastTripSave = 0;
 bool odoDirty = false;
@@ -98,7 +113,6 @@ unsigned long doorWakeUntil = 0;
 bool isSleeping = false;
 unsigned long hwBtnPressStart = 0;
 bool hwBtnResetDone = false;
-
 uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
@@ -108,6 +122,7 @@ int getTargetBacklight() {
   int clamped = constrain((int)dimmerRaw, 156, 171);
   return map(clamped, 156, 171, 90, 230);
 }
+
 void drawCleanOpelLogo() {
   int cx = 120, cy = 132;
   uint16_t colWhite = 0xFFFF;
@@ -186,14 +201,6 @@ void drawWifiIcon(int x, int y, bool active) {
   tft.fillCircle(x, y + 11, 2, COL_WIFI_BLUE);
   tft.drawCircleHelper(x, y + 11, 5, 1, COL_WIFI_BLUE); tft.drawCircleHelper(x, y + 11, 5, 2, COL_WIFI_BLUE);
   tft.drawCircleHelper(x, y + 11, 8, 1, COL_WIFI_BLUE); tft.drawCircleHelper(x, y + 11, 8, 2, COL_WIFI_BLUE);
-}
-
-void drawHsCanBadge(bool active) {
-  tft.fillRect(72, 27, 22, 11, COL_BG);
-  if (!active) return;
-  tft.setTextFont(1); tft.setTextSize(1);
-  tft.setTextColor(COL_GREEN_OK, COL_BG);
-  tft.drawString("HS", 74, 28);
 }
 void qrPutFinder(uint8_t m[29][29], int r0, int c0) {
   for (int r = -1; r <= 7; r++) {
@@ -300,7 +307,7 @@ void drawGradientLine(int yBase) {
   }
 }
 
-void drawCarDoors(uint8_t mask) {
+void drawCarDoors(uint8_t mask, int flatWheel = -1) {
   tft.fillRect(16, 52, 208, 166, COL_BG);
   int cx = 120, y0 = 56;
   for (int dy = 0; dy <= 148; dy++) {
@@ -314,7 +321,7 @@ void drawCarDoors(uint8_t mask) {
       if (dy >= 1 && dy <= 3 && abs(dx) <= 13) { r = 225; g = 230; b = 235; }
       if (dy >= 1 && dy <= 4 && abs(dx) <= 2)  { r = 245; g = 248; b = 252; }
       if (dy >= 5 && dy <= 18 && nx > 0.66f && nx < 0.94f) { r = 242; g = 245; b = 250; }
-      float gTop = 29.0f + 4.5f * (nx * nx * 2.2f), gBot = 56.0f - 2.0f * (nx * nx * 2.2f), gW = 21.5f - (dy - 29) * 0.09f;
+      float gTop = 29.0f + 4.5f * (nx * nx * 2.2f), gBot = 56.0f - 2.0f * (nx * nx * 2.0f), gW = 21.5f - (dy - 29) * 0.09f;
       if (dy >= (int)gTop && dy <= (int)gBot && abs(dx) <= (int)gW) { r = 14; g = 16; b = 20; if (dy >= 31 && dy <= 33 && abs(dx) <= 14) { r = 42; g = 46; b = 52; } }
       float rW = 19.0f - ((float)(dy - 56) / 75.0f) * 3.5f;
       if (dy >= 56 && dy <= 131 && abs(dx) <= (int)rW) { if (abs(dx) >= (int)rW - 1) { r = 82; g = 92; b = 104; } else { r = 172; g = 180; b = 190; } }
@@ -329,11 +336,24 @@ void drawCarDoors(uint8_t mask) {
   uint16_t cMir = rgb565(132, 142, 154), cMirD = rgb565(82, 92, 104);
   tft.drawLine(cx - 26, y0 + 42, cx - 32, y0 + 43, cMirD); tft.fillTriangle(cx - 30, y0 + 42, cx - 38, y0 + 44, cx - 37, y0 + 46, cMir);
   tft.drawLine(cx + 26, y0 + 42, cx + 32, y0 + 43, cMirD); tft.fillTriangle(cx + 30, y0 + 42, cx + 38, y0 + 44, cx + 37, y0 + 46, cMir);
+
   if (mask & 0x40) { tft.fillRect(cx - 29, y0 + 48, 5, 30, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx - 27, y0 + 48 + w, cx - 60, y0 + 72 + w, COL_RED); tft.drawLine(cx - 60, y0 + 72, cx - 60, y0 + 76, COL_RED); }
   if (mask & 0x10) { tft.fillRect(cx + 25, y0 + 48, 5, 30, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx + 27, y0 + 48 + w, cx + 60, y0 + 72 + w, COL_RED); tft.drawLine(cx + 60, y0 + 72, cx + 60, y0 + 76, COL_RED); }
   if (mask & 0x20) { tft.fillRect(cx - 29, y0 + 80, 5, 29, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx - 27, y0 + 80 + w, cx - 58, y0 + 104 + w, COL_RED); tft.drawLine(cx - 58, y0 + 104, cx - 58, y0 + 108, COL_RED); }
   if (mask & 0x0B) { tft.fillRect(cx + 25, y0 + 80, 5, 29, COL_BG); for (int w = 0; w < 4; w++) tft.drawLine(cx + 27, y0 + 80 + w, cx + 58, y0 + 104 + w, COL_RED); tft.drawLine(cx + 58, y0 + 104, cx + 58, y0 + 108, COL_RED); }
   if (mask & 0x04) { tft.fillRect(cx - 20, y0 + 144, 40, 5, COL_BG); for (int w = 0; w < 3; w++) { tft.drawLine(cx - 18, y0 + 133 + w, cx - 23, y0 + 154 + w, COL_RED); tft.drawLine(cx + 18, y0 + 133 + w, cx + 23, y0 + 154 + w, COL_RED); tft.drawLine(cx - 23, y0 + 154 + w, cx + 23, y0 + 154 + w, COL_RED); } }
+
+  if (flatWheel >= 0 && flatWheel <= 3) {
+    int wx = (flatWheel == 0 || flatWheel == 2) ? (cx - 35) : (cx + 27);
+    int wy = (flatWheel == 0 || flatWheel == 1) ? (y0 + 20) : (y0 + 106);
+    tft.fillRoundRect(wx, wy, 8, 24, 2, COL_RED);
+    tft.drawRoundRect(wx - 1, wy - 1, 10, 26, 3, COL_YELLOW);
+    int ty = y0 + 78;
+    tft.fillTriangle(cx, ty, cx - 14, ty + 24, cx + 14, ty + 24, COL_YELLOW);
+    tft.drawTriangle(cx, ty, cx - 14, ty + 24, cx + 14, ty + 24, COL_RED);
+    tft.fillRect(cx - 1, ty + 8, 3, 9, COL_BG);
+    tft.fillRect(cx - 1, ty + 19, 3, 3, COL_BG);
+  }
 }
 
 void saveOdoToMemory() {
@@ -414,8 +434,71 @@ void clearEngineDtc() {
   dtcCount = 0;
   dtcClearedBanner = true;
   dtcClearedMs = millis();
+  prevDtcHash = -999;
 }
 
+void resetTpmsCalibration() {
+  tpmsCalibrated = false;
+  tpmsCalibSamples = 0;
+  for (int i = 0; i < 4; i++) { tpmsCalibAcc[i] = 0.0f; tpmsLowCounter[i] = 0; tpmsRefRatio[i] = 1.0f; }
+  flatTireIndex = -1;
+  tpmsAlertDismissed = false;
+  prefs.putBool("tpmsCal", false);
+}
+
+void processTpmsWheels() {
+  if (!wheelDataValid) return;
+  float avgSpd = (wheelSpd[0] + wheelSpd[1] + wheelSpd[2] + wheelSpd[3]) * 0.25f;
+  if (avgSpd < 35.0f || avgSpd > 140.0f) return;
+
+  float leftAvg = (wheelSpd[0] + wheelSpd[2]) * 0.5f;
+  float rightAvg = (wheelSpd[1] + wheelSpd[3]) * 0.5f;
+  if (fabsf(leftAvg - rightAvg) / avgSpd > 0.022f) return;
+
+  if (!tpmsCalibrated) {
+    for (int i = 0; i < 4; i++) tpmsCalibAcc[i] += (wheelSpd[i] / avgSpd);
+    tpmsCalibSamples++;
+    if (tpmsCalibSamples >= 60) {
+      for (int i = 0; i < 4; i++) {
+        tpmsRefRatio[i] = tpmsCalibAcc[i] / 60.0f;
+        char k[8]; sprintf(k, "tRef%d", i);
+        prefs.putFloat(k, tpmsRefRatio[i]);
+      }
+      tpmsCalibrated = true;
+      prefs.putBool("tpmsCal", true);
+    }
+    return;
+  }
+
+  for (int i = 0; i < 4; i++) {
+    float curRatio = wheelSpd[i] / avgSpd;
+    if (curRatio > tpmsRefRatio[i] * 1.008f) {
+      tpmsLowCounter[i]++;
+      if (tpmsLowCounter[i] >= 50) flatTireIndex = i;
+    } else if (tpmsLowCounter[i] > 0) {
+      tpmsLowCounter[i]--;
+    }
+  }
+}
+
+void updateFuelCalcFromEngine() {
+  if (engRpm < 300) { instConsLph = 0.0f; return; }
+  float tempK = (float)engIat + 273.15f;
+  if (tempK < 230.0f) tempK = 283.15f;
+  float imap = ((float)engRpm * (float)engMapKpa) / (tempK * 2.0f);
+  float mafGps = (imap / 60.0f) * 0.85f * 1.598f * 28.97f / 8.314f;
+  float fuelLph = (mafGps / 14.7f) * 3600.0f / 750.0f;
+  if (fuelLph < 0.4f) fuelLph = 0.5f;
+  if (fuelLph > 35.0f) fuelLph = 35.0f;
+  instConsLph = instConsLph * 0.7f + fuelLph * 0.3f;
+
+  if (vehicleSpeed >= 5) {
+    float curL100 = (instConsLph / (float)vehicleSpeed) * 100.0f;
+    if (curL100 > 50.0f) curL100 = 50.0f;
+    instConsL100 = instConsL100 * 0.75f + curL100 * 0.25f;
+    avgConsumption = avgConsumption * 0.996f + curL100 * 0.004f;
+  }
+}
 void readHSCAN() {
   if (!hsCanReady) return;
   long unsigned int rxId;
@@ -426,16 +509,18 @@ void readHSCAN() {
     uint32_t id = rxId & 0x1FFFFFFF;
     lastHsCanPacket = millis();
 
-    if (id == 0x108 && len >= 6) {
-      uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
-      vehicleSpeed = rawSpd / 128;
-    } else if (id == 0x145 && len >= 4) {
-      int t = (int)buf[3] - 40;
-      if (t > -30 && t < 150) coolantTemp = t;
+    if (id == 0x110 && len >= 8) {
+      wheelSpd[0] = (((uint16_t)(buf[0] & 0x3F) << 8) | buf[1]) * 0.01f;
+      wheelSpd[1] = (((uint16_t)(buf[2] & 0x3F) << 8) | buf[3]) * 0.01f;
+      wheelSpd[2] = (((uint16_t)(buf[4] & 0x3F) << 8) | buf[5]) * 0.01f;
+      wheelSpd[3] = (((uint16_t)(buf[6] & 0x3F) << 8) | buf[7]) * 0.01f;
+      wheelDataValid = true;
+      processTpmsWheels();
     } else if (id == 0x7E8 && len >= 4) {
       if (buf[1] == 0x41) {
         uint8_t pid = buf[2];
-        if (pid == 0x0C && len >= 5) engRpm = (((int)buf[3] << 8) | buf[4]) / 4;
+        if (pid == 0x0C && len >= 5) { engRpm = (((int)buf[3] << 8) | buf[4]) / 4; updateFuelCalcFromEngine(); }
+        else if (pid == 0x0D && len >= 4) { vehicleSpeed = buf[3]; lastObdSpeedMs = millis(); }
         else if (pid == 0x0B && len >= 4) engMapKpa = buf[3];
         else if (pid == 0x0F && len >= 4) engIat = (int)buf[3] - 40;
         else if (pid == 0x0E && len >= 4) engTiming = (buf[3] / 2.0f) - 64.0f;
@@ -452,18 +537,22 @@ void readHSCAN() {
     }
   }
 
-  if (ignitionOn && !wifiOtaActive && doorMask == 0 && (millis() - lastObdPoll >= 140)) {
+  if (ignitionOn && !wifiOtaActive && doorMask == 0 && (millis() - lastObdPoll >= 130)) {
     lastObdPoll = millis();
     if (centerPage == 2) {
       const uint8_t pids[6] = { 0x0C, 0x0B, 0x0F, 0x0E, 0x06, 0x07 };
       sendObdReq(0x01, pids[obdPollStep % 6]);
-      obdPollStep++;
     } else if (centerPage == 3 && !dtcClearedBanner) {
       if (obdPollStep % 8 == 0) sendObdReq(0x03, 0x00);
-      obdPollStep++;
+      else sendObdReq(0x01, (obdPollStep % 2 == 0) ? 0x0C : 0x0D);
+    } else {
+      const uint8_t bgPids[4] = { 0x0D, 0x0C, 0x0B, 0x0F };
+      sendObdReq(0x01, bgPids[obdPollStep % 4]);
     }
+    obdPollStep++;
   }
 }
+
 void readLSCAN() {
   if (!lsCanReady) return;
   long unsigned int rxId;
@@ -473,25 +562,13 @@ void readLSCAN() {
     uint32_t id = rxId & 0x1FFFFFFF;
     switch (id) {
       case 0x108:
-        if (len >= 6) {
-          if (millis() - lastHsCanPacket > 1000) {
-            uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
-            vehicleSpeed = rawSpd / 128;
-          }
-          if (vehicleSpeed >= 5) {
-            float estLph = 1.2f + (vehicleSpeed * 0.068f);
-            instConsLph = instConsLph * 0.85f + estLph * 0.15f;
-            float curL100 = (instConsLph / (float)vehicleSpeed) * 100.0f;
-            instConsL100 = instConsL100 * 0.85f + curL100 * 0.15f;
-            avgConsumption = avgConsumption * 0.995f + curL100 * 0.005f;
-          } else instConsLph = 0.8f;
+        if (len >= 6 && (millis() - lastObdSpeedMs > 1000)) {
+          uint16_t rawSpd = ((uint16_t)buf[4] << 8) | buf[5];
+          vehicleSpeed = rawSpd / 128;
         }
         break;
       case 0x145:
-        if (len >= 4 && (millis() - lastHsCanPacket > 1000)) {
-          int t = (int)buf[3] - 40;
-          if (t > -30 && t < 150) coolantTemp = t;
-        }
+        if (len >= 4) { int t = (int)buf[3] - 40; if (t > -30 && t < 150) coolantTemp = t; }
         break;
       case 0x170:
         if (len >= 1) { ignitionOn = ((buf[0] & 0x04) != 0); canSynced = true; }
@@ -504,8 +581,12 @@ void readLSCAN() {
             else if (!phoneLongHandled && (millis() - phoneBtnDownMs >= 5000)) { phoneLongHandled = true; toggleWifiOta(); }
           } else if (phoneBtnPressed) {
             if (!phoneLongHandled && (millis() - phoneBtnDownMs >= 50) && !wifiOtaActive) {
-              centerPage = (centerPage + 1) % 4;
-              if (centerPage == 3) { dtcClearedBanner = false; sendObdReq(0x03, 0x00); }
+              if (flatTireIndex >= 0 && !tpmsAlertDismissed) {
+                tpmsAlertDismissed = true;
+              } else {
+                centerPage = (centerPage + 1) % 4;
+                if (centerPage == 3) { dtcClearedBanner = false; prevDtcHash = -999; sendObdReq(0x03, 0x00); }
+              }
             }
             phoneBtnPressed = false;
           }
@@ -521,8 +602,8 @@ void readLSCAN() {
         if (len >= 3) { lightsOn = ((buf[2] & 0xE0) != 0); lowBeamOn = ((buf[2] & 0x80) != 0); canSynced = true; }
         break;
       case 0x375:
-        if (len >= 2 && buf[0] == 0x00 && buf[1] >= 10 && buf[1] <= 165) {
-          float rawLiters = buf[1] / 2.7f;
+        if (len >= 2 && buf[0] == 0x00 && buf[1] >= 25 && buf[1] <= 220) {
+          float rawLiters = constrain(58.0f - ((float)buf[1] - 32.0f) * 0.32f, 0.0f, 58.0f);
           if (!fuelInitialized) { fuelLiters = rawLiters; fuelInitialized = true; }
           else if (fabsf(rawLiters - fuelLiters) < 12.0f) fuelLiters = fuelLiters * 0.96f + rawLiters * 0.04f;
         }
@@ -541,12 +622,30 @@ void checkHardwareResetButton() {
     else if (!hwBtnResetDone && (millis() - hwBtnPressStart >= 1500)) {
       hwBtnResetDone = true;
       if (centerPage == 3) clearEngineDtc();
-      else resetTripCounter();
+      else { resetTripCounter(); resetTpmsCalibration(); }
     }
   } else { hwBtnPressStart = 0; hwBtnResetDone = false; }
 }
-
 const uint8_t OPC_DIGIT_MAP[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+
+uint16_t getTempGradientColor(int t) {
+  if (t <= 35) return rgb565(30, 140, 255);
+  if (t < 60) {
+    float k = (float)(t - 35) / 25.0f;
+    uint8_t r = (uint8_t)(30 + k * (210 - 30));
+    uint8_t g = (uint8_t)(140 + k * (76 - 140));
+    uint8_t b = (uint8_t)(255 + k * (0 - 255));
+    return rgb565(r, g, b);
+  }
+  if (t <= 95) return COL_AMBER;
+  if (t < 105) {
+    float k = (float)(t - 95) / 10.0f;
+    uint8_t r = (uint8_t)(210 + k * (255 - 210));
+    uint8_t g = (uint8_t)(76 + k * (0 - 76));
+    return rgb565(r, g, 0);
+  }
+  return COL_RED;
+}
 
 void drawBevelHSeg(TFT_eSprite& spr, int x, int y, int len, int th, uint16_t col) {
   int half = th / 2;
@@ -606,78 +705,38 @@ void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t colo
   }
   numSpr.pushSprite(x, y); numSpr.deleteSprite();
 }
-void drawEngineLivePage() {
+
+void updateEngineLiveValues(bool forceRedraw) {
   char buf[24];
-  tft.setTextFont(1); tft.setTextSize(1); tft.setTextColor(COL_AMBER, COL_BG);
-  tft.setTextDatum(TL_DATUM);
-  tft.drawString("RPM", 16, 56);
-  tft.drawString("IAT C", 16, 112);
-  tft.drawString("STFT %", 16, 168);
-
-  tft.setTextDatum(TR_DATUM);
-  tft.drawString("MAP kPa", 224, 56);
-  tft.drawString("IGN DEG", 224, 112);
-  tft.drawString("LTFT %", 224, 168);
-
-  tft.drawFastVLine(120, 56, 152, COL_AMBER);
-  tft.setTextDatum(TL_DATUM);
-
-  sprintf(buf, "%d", engRpm);
-  drawSmoothField(16, 68, 96, 26, buf, COL_AMBER, ML_DATUM, 12);
-
-  sprintf(buf, "%d", engMapKpa);
-  drawSmoothField(128, 68, 96, 26, buf, COL_AMBER, MR_DATUM, 12);
-
-  sprintf(buf, "%d", engIat);
-  drawSmoothField(16, 124, 96, 26, buf, COL_AMBER, ML_DATUM, 12);
-
-  sprintf(buf, "%.1f", engTiming);
-  drawSmoothField(128, 124, 96, 26, buf, COL_AMBER, MR_DATUM, 12);
-
-  uint16_t stftCol = (fabsf(engStft) > 15.0f) ? COL_RED : COL_AMBER;
-  sprintf(buf, "%.1f", engStft);
-  drawSmoothField(16, 180, 96, 26, buf, stftCol, ML_DATUM, 12);
-
-  uint16_t ltftCol = (fabsf(engLtft) > 12.0f) ? COL_RED : COL_AMBER;
-  sprintf(buf, "%.1f", engLtft);
-  drawSmoothField(128, 180, 96, 26, buf, ltftCol, MR_DATUM, 12);
+  if (forceRedraw || engRpm != prevEngRpm) { prevEngRpm = engRpm; sprintf(buf, "%d", engRpm); drawSmoothField(16, 68, 96, 26, buf, COL_AMBER, ML_DATUM, 12); }
+  if (forceRedraw || engMapKpa != prevEngMap) { prevEngMap = engMapKpa; sprintf(buf, "%d", engMapKpa); drawSmoothField(128, 68, 96, 26, buf, COL_AMBER, MR_DATUM, 12); }
+  if (forceRedraw || engIat != prevEngIat) { prevEngIat = engIat; sprintf(buf, "%d", engIat); drawSmoothField(16, 124, 96, 26, buf, COL_AMBER, ML_DATUM, 12); }
+  int timX10 = (int)(engTiming * 10.0f + (engTiming >= 0 ? 0.5f : -0.5f));
+  if (forceRedraw || timX10 != prevEngTimX10) { prevEngTimX10 = timX10; sprintf(buf, "%.1f", engTiming); drawSmoothField(128, 124, 96, 26, buf, COL_AMBER, MR_DATUM, 12); }
+  int stftX10 = (int)(engStft * 10.0f + (engStft >= 0 ? 0.5f : -0.5f));
+  if (forceRedraw || stftX10 != prevEngStftX10) { prevEngStftX10 = stftX10; sprintf(buf, "%.1f", engStft); drawSmoothField(16, 180, 96, 26, buf, (fabsf(engStft) > 15.0f) ? COL_RED : COL_AMBER, ML_DATUM, 12); }
+  int ltftX10 = (int)(engLtft * 10.0f + (engLtft >= 0 ? 0.5f : -0.5f));
+  if (forceRedraw || ltftX10 != prevEngLtftX10) { prevEngLtftX10 = ltftX10; sprintf(buf, "%.1f", engLtft); drawSmoothField(128, 180, 96, 26, buf, (fabsf(engLtft) > 12.0f) ? COL_RED : COL_AMBER, MR_DATUM, 12); }
 }
 
-void drawDtcDiagPage() {
-  tft.fillRect(16, 52, 208, 166, COL_BG);
-  tft.setTextFont(1); tft.setTextSize(1); tft.setTextDatum(MC_DATUM);
-  tft.setTextColor(COL_AMBER, COL_BG);
-  tft.drawString("Z16YNG DIAGNOSTICS (DTC)", 120, 62);
-  tft.drawFastHLine(20, 72, 200, COL_AMBER);
-
-  if (dtcClearedBanner && (millis() - dtcClearedMs < 2500)) {
-    tft.setFreeFont(&FreeSansBold9pt7b);
-    tft.setTextColor(COL_GREEN_OK, COL_BG);
-    tft.drawString("DTC CLEARED!", 120, 132);
-  } else {
-    dtcClearedBanner = false;
-    if (dtcCount == 0) {
-      tft.setFreeFont(&FreeSansBold9pt7b);
-      tft.setTextColor(COL_GREEN_OK, COL_BG);
-      tft.drawString("NO FAULT CODES", 120, 128);
-    } else {
-      tft.setFreeFont(&FreeSansBold9pt7b);
-      tft.setTextColor(COL_RED, COL_BG);
-      for (int i = 0; i < dtcCount && i < 4; i++) {
-        tft.drawString(dtcCodes[i], 120, 94 + i * 24);
-      }
-    }
-  }
-  tft.setTextFont(1); tft.setTextSize(1);
-  tft.setTextColor(COL_WIFI_BLUE, COL_BG);
-  tft.drawString("HOLD RESET 1.5s TO CLEAR", 120, 204);
+void updateDtcDiagValues(bool forceRedraw) {
+  bool showCleared = (dtcClearedBanner && (millis() - dtcClearedMs < 2500));
+  if (!showCleared && dtcClearedBanner) { dtcClearedBanner = false; forceRedraw = true; }
+  int curHash = showCleared ? 9999 : (dtcCount + (dtcCount > 0 ? dtcCodes[0].length() * 100 : 0));
+  if (!forceRedraw && curHash == prevDtcHash) return;
+  prevDtcHash = curHash;
+  tft.fillRect(16, 76, 208, 114, COL_BG);
+  tft.setTextDatum(MC_DATUM); tft.setFreeFont(&FreeSansBold9pt7b);
+  if (showCleared) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("DTC CLEARED!", 120, 132); }
+  else if (dtcCount == 0) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("NO FAULT CODES", 120, 128); }
+  else { tft.setTextColor(COL_RED, COL_BG); for (int i = 0; i < dtcCount && i < 4; i++) tft.drawString(dtcCodes[i], 120, 96 + i * 24); }
   tft.setTextDatum(TL_DATUM);
 }
-
 void setupCenterArea() {
   tft.fillRect(16, 52, 208, 166, COL_BG);
   if (wifiOtaActive) { drawWifiQrScreen(); return; }
-  if (doorMask != 0) { drawCarDoors(doorMask); return; }
+  if (doorMask != 0) { drawCarDoors(doorMask, (flatTireIndex >= 0 && !tpmsAlertDismissed) ? flatTireIndex : -1); return; }
+  if (flatTireIndex >= 0 && !tpmsAlertDismissed) { drawCarDoors(0, flatTireIndex); return; }
   if (centerPage == 0) {
     tft.setTextDatum(MC_DATUM); tft.setFreeFont(&FreeSansBold9pt7b); tft.setTextColor(COL_AMBER, COL_BG);
     tft.drawString("km/h", 120, 196); tft.setTextDatum(TL_DATUM); prevSpeed = -999;
@@ -691,9 +750,18 @@ void setupCenterArea() {
     tft.drawFastVLine(120, 164, 44, COL_AMBER); tft.setTextDatum(TL_DATUM);
     prevFuelX10 = prevUsedX10 = prevRange = prevAvgConsX10 = prevInstConsX10 = -999;
   } else if (centerPage == 2) {
-    drawEngineLivePage();
+    tft.setTextFont(1); tft.setTextSize(1); tft.setTextColor(COL_AMBER, COL_BG);
+    tft.setTextDatum(TL_DATUM); tft.drawString("RPM", 16, 56); tft.drawString("IAT C", 16, 112); tft.drawString("STFT %", 16, 168);
+    tft.setTextDatum(TR_DATUM); tft.drawString("MAP kPa", 224, 56); tft.drawString("IGN DEG", 224, 112); tft.drawString("LTFT %", 224, 168);
+    tft.drawFastVLine(120, 56, 152, COL_AMBER); tft.setTextDatum(TL_DATUM);
+    prevEngRpm = prevEngMap = prevEngIat = prevEngTimX10 = prevEngStftX10 = prevEngLtftX10 = -999;
+    updateEngineLiveValues(true);
   } else {
-    drawDtcDiagPage();
+    tft.setTextFont(1); tft.setTextSize(1); tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(COL_AMBER, COL_BG); tft.drawString("Z16YNG DIAGNOSTICS (DTC)", 120, 62);
+    tft.drawFastHLine(20, 72, 200, COL_AMBER);
+    tft.setTextColor(COL_WIFI_BLUE, COL_BG); tft.drawString("HOLD RESET 1.5s TO CLEAR", 120, 204);
+    tft.setTextDatum(TL_DATUM); prevDtcHash = -999; updateDtcDiagValues(true);
   }
 }
 
@@ -703,12 +771,10 @@ void updateValues(bool forceRedraw) {
   char buf[24];
   if (forceRedraw || coolantTemp != prevCoolant) {
     prevCoolant = coolantTemp;
-    uint16_t tempCol = (coolantTemp >= 112) ? COL_RED : COL_AMBER;
+    uint16_t tempCol = getTempGradientColor(coolantTemp);
     drawThermometerIcon(8, 12, tempCol); sprintf(buf, "%d", coolantTemp);
     drawSmoothField(26, 6, 46, 32, buf, tempCol, ML_DATUM, 18);
   }
-  int hsState = (lastHsCanPacket > 0 && (millis() - lastHsCanPacket < 1500)) ? 1 : 0;
-  if (forceRedraw || hsState != prevHsCanState) { prevHsCanState = hsState; drawHsCanBadge(hsState == 1); }
   bool wifiChanged = ((int)wifiOtaActive != prevWifiOtaState);
   if (forceRedraw || (int)lowBeamOn != prevLowBeam || wifiChanged) {
     prevLowBeam = (int)lowBeamOn; prevWifiOtaState = (int)wifiOtaActive;
@@ -722,10 +788,11 @@ void updateValues(bool forceRedraw) {
     sprintf(buf, "%.1f", batteryVolt); drawSmoothField(138, 6, 70, 32, buf, voltCol, MR_DATUM, 18);
     drawBatteryIcon(212, 13, voltCol);
   }
-  if (forceRedraw || wifiChanged || doorMask != prevDoorMask || centerPage != prevCenterPage) {
-    prevDoorMask = doorMask; prevCenterPage = centerPage; setupCenterArea();
+  int activeTireAlert = (flatTireIndex >= 0 && !tpmsAlertDismissed) ? flatTireIndex : -1;
+  if (forceRedraw || wifiChanged || doorMask != prevDoorMask || centerPage != prevCenterPage || activeTireAlert != prevFlatTireIndex) {
+    prevDoorMask = doorMask; prevCenterPage = centerPage; prevFlatTireIndex = activeTireAlert; setupCenterArea();
   }
-  if (!wifiOtaActive && doorMask == 0) {
+  if (!wifiOtaActive && doorMask == 0 && activeTireAlert == -1) {
     if (centerPage == 0) {
       if (forceRedraw || vehicleSpeed != prevSpeed) { prevSpeed = vehicleSpeed; sprintf(buf, "%d", vehicleSpeed); drawSmoothField(20, 88, 200, 84, buf, COL_AMBER, MC_DATUM, 8); }
     } else if (centerPage == 1) {
@@ -745,11 +812,8 @@ void updateValues(bool forceRedraw) {
         tft.drawString((vehicleSpeed == 0) ? "INST L/h  " : "INST L/100", 224, 164); tft.setTextDatum(TL_DATUM);
         sprintf(buf, "%.1f", showInst); drawSmoothField(128, 178, 96, 28, buf, COL_AMBER, MR_DATUM, 12);
       }
-    } else if (centerPage == 2) {
-      drawEngineLivePage();
-    } else {
-      drawDtcDiagPage();
-    }
+    } else if (centerPage == 2) { updateEngineLiveValues(forceRedraw); }
+    else { updateDtcDiagValues(forceRedraw); }
   }
   long tripX10 = (long)(tripOdo * 10.0 + 0.5);
   if (forceRedraw || tripX10 != prevTripX10) { prevTripX10 = tripX10; sprintf(buf, "%.1f", tripOdo); drawSmoothField(32, 238, 176, 34, buf, COL_AMBER, MC_DATUM, 18); }
@@ -782,8 +846,18 @@ void setup() {
   pinMode(HS_CS_PIN, OUTPUT); digitalWrite(HS_CS_PIN, HIGH);
 
   prefs.begin("bc_opel", false);
-  tripOdo = prefs.getFloat("tripOdo", 0.0f); exactTotalOdo = prefs.getDouble("totalOdo", (double)INITIAL_TOTAL_ODO);
+  tripOdo = prefs.getFloat("tripOdo", 0.0f);
+  exactTotalOdo = prefs.getDouble("totalOdo", (double)INITIAL_TOTAL_ODO);
+  if (exactTotalOdo < (double)INITIAL_TOTAL_ODO) {
+    exactTotalOdo = (double)INITIAL_TOTAL_ODO;
+    prefs.putDouble("totalOdo", exactTotalOdo);
+  }
   usedFuelLiters = prefs.getDouble("usedFuel", 0.0); avgConsumption = prefs.getFloat("avgCons", 7.8f);
+  tpmsCalibrated = prefs.getBool("tpmsCal", false);
+  if (tpmsCalibrated) {
+    for (int i = 0; i < 4; i++) { char k[8]; sprintf(k, "tRef%d", i); tpmsRefRatio[i] = prefs.getFloat(k, 1.0f); }
+  }
+
   WiFi.mode(WIFI_OFF); ledcSetup(0, 5000, 8); ledcAttachPin(BL_PIN, 0); ledcWrite(0, 255);
   tft.init(); tft.setRotation(2);
 
@@ -806,27 +880,24 @@ void loop() {
   if (!canSynced) {
     if (now < doorWakeUntil || wifiOtaActive) {
       if (millis() - lastDraw >= 200) { lastDraw = millis(); updateValues(false); }
-    } else if (!isSleeping) {
-      enterStandbySleep();
-    }
-    delay(20);
-    return;
+    } else if (!isSleeping) { enterStandbySleep(); }
+    delay(20); return;
   }
 
   if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
   if (!ignitionOn && (doorMask != oldDoors)) { doorWakeUntil = now + 4000; if (isSleeping) wakeUpQuietly(); }
   if (!ignitionOn && lightsOn && !prevLightsOn) { if (isSleeping) wakeUpQuietly(); }
   prevIgnitionOn = ignitionOn;
-if (ignitionOn || lightsOn || wifiOtaActive || (now < doorWakeUntil)) { if (isSleeping) wakeUpQuietly(); }
-else { if (!isSleeping) enterStandbySleep(); }
-if (isSleeping) { prevLightsOn = lightsOn; prevDimmerRaw = dimmerRaw; delay(20); return; }
-if (lightsOn != prevLightsOn || (lightsOn && dimmerRaw != prevDimmerRaw)) { prevLightsOn = lightsOn; prevDimmerRaw = dimmerRaw; ledcWrite(0, getTargetBacklight()); }
-if (millis() - lastTripCalc >= 1000) {
-lastTripCalc = millis();
-if (vehicleSpeed > 0) { double distKm = vehicleSpeed / 3600.0; tripOdo += (float)distKm; exactTotalOdo += distKm; odoDirty = true; }
-if (ignitionOn && (batteryVolt > 13.0f || vehicleSpeed > 0)) { usedFuelLiters += (instConsLph / 3600.0); odoDirty = true; }
-}
-if (odoDirty && ((vehicleSpeed == 0 && prevVehicleSpeed > 0) || (millis() - lastTripSave >= 10000))) saveOdoToMemory();
-prevVehicleSpeed = vehicleSpeed;
+  if (ignitionOn || lightsOn || wifiOtaActive || (now < doorWakeUntil)) { if (isSleeping) wakeUpQuietly(); }
+  else { if (!isSleeping) enterStandbySleep(); }
+  if (isSleeping) { prevLightsOn = lightsOn; prevDimmerRaw = dimmerRaw; delay(20); return; }
+  if (lightsOn != prevLightsOn || (lightsOn && dimmerRaw != prevDimmerRaw)) { prevLightsOn = lightsOn; prevDimmerRaw = dimmerRaw; ledcWrite(0, getTargetBacklight()); }
+  if (millis() - lastTripCalc >= 1000) {
+    lastTripCalc = millis();
+    if (vehicleSpeed > 0) { double distKm = vehicleSpeed / 3600.0; tripOdo += (float)distKm; exactTotalOdo += distKm; odoDirty = true; }
+    if (ignitionOn && (batteryVolt > 13.0f || vehicleSpeed > 0)) { usedFuelLiters += (instConsLph / 3600.0); odoDirty = true; }
+  }
+  if (odoDirty && ((vehicleSpeed == 0 && prevVehicleSpeed > 0) || (millis() - lastTripSave >= 10000))) saveOdoToMemory();
+  prevVehicleSpeed = vehicleSpeed;
 if (millis() - lastDraw >= 200) { lastDraw = millis(); updateValues(false); }
 }
