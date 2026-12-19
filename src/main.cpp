@@ -83,7 +83,7 @@ unsigned long dtcClearedMs = 0;
 unsigned long lastObdPoll = 0;
 int obdPollStep = 0;
 
-int centerPage = 0; // 0: Speed, 1: Fuel, 2: Engine Live, 3: DTC, 4: Oil Service
+int centerPage = 0;
 int prevCenterPage = -1;
 
 bool phoneBtnPressed = false;
@@ -504,7 +504,6 @@ void updateFuelCalcFromEngine() {
   float tempK = (float)engIat + 273.15f;
   if (tempK < 230.0f) tempK = 283.15f;
 
-  // Динамічне наповнення циліндрів VE (0.53 на ХХ до 0.85 під навантаженням) + корекції STFT/LTFT
   float ve = 0.53f + constrain(((float)engMapKpa - 36.0f) / 60.0f, 0.0f, 1.0f) * 0.32f;
   float trimFactor = 1.0f + constrain((engStft + engLtft) / 100.0f, -0.25f, 0.25f);
 
@@ -598,7 +597,6 @@ void readLSCAN() {
         break;
       case 0x175:
         if (len >= 6) {
-          // Кнопка ТРУБКА (вперед / OTA)
           bool phonePressed = ((buf[5] & 0x40) != 0);
           if (phonePressed) {
             if (!phoneBtnPressed) { phoneBtnPressed = true; phoneBtnDownMs = millis(); phoneLongHandled = false; }
@@ -614,7 +612,6 @@ void readLSCAN() {
             phoneBtnPressed = false;
           }
 
-          // Верхня кнопка ГУЧНОМОВЕЦЬ над трубкою (назад / скидання DTC або OIL)
           bool voicePressed = ((buf[5] & 0x20) != 0);
           if (voicePressed) {
             if (!voiceBtnPressed) { voiceBtnPressed = true; voiceBtnDownMs = millis(); voiceLongHandled = false; }
@@ -659,7 +656,6 @@ void readLSCAN() {
 }
 
 void checkHardwareResetButton() {
-  // Фізична кнопка GPIO 26 відповідає ВИКЛЮЧНО за скидання добового пробігу (TRIP)
   if (digitalRead(RESET_BTN_PIN) == LOW) {
     doorWakeUntil = millis() + 4000;
     if (hwBtnPressStart == 0) { hwBtnPressStart = millis(); hwBtnResetDone = false; }
@@ -754,7 +750,6 @@ void drawSmoothField(int x, int y, int w, int h, const char* text, uint16_t colo
   }
   numSpr.pushSprite(x, y); numSpr.deleteSprite();
 }
-
 void updateEngineLiveValues(bool forceRedraw) {
   char buf[24];
   if (forceRedraw || engRpm != prevEngRpm) { prevEngRpm = engRpm; sprintf(buf, "%d", engRpm); drawSmoothField(16, 68, 96, 26, buf, COL_AMBER, ML_DATUM, 12); }
@@ -769,46 +764,50 @@ void updateEngineLiveValues(bool forceRedraw) {
 }
 
 void updateDtcDiagValues(bool forceRedraw) {
-bool showCleared = (dtcClearedBanner && (millis() - dtcClearedMs < 2500));
-if (!showCleared && dtcClearedBanner) { dtcClearedBanner = false; forceRedraw = true; }
-int curHash = showCleared ? 9999 : (dtcCount + (dtcCount > 0 ? dtcCodes[0].length() * 100 : 0));
-if (!forceRedraw && curHash == prevDtcHash) return;
-prevDtcHash = curHash;
-tft.fillRect(16, 76, 208, 114, COL_BG);
-tft.setTextDatum(MC_DATUM); tft.setFreeFont(&FreeSansBold9pt7b);
-if (showCleared) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("DTC CLEARED!", 120, 132); }
-else if (dtcCount == 0) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("NO FAULT CODES", 120, 128); }
-else { tft.setTextColor(COL_RED, COL_BG); for (int i = 0; i < dtcCount && i < 4; i++) tft.drawString(dtcCodes[i], 120, 96 + i * 24); }
-tft.setTextDatum(TL_DATUM);
+  bool showCleared = (dtcClearedBanner && (millis() - dtcClearedMs < 2500));
+  if (!showCleared && dtcClearedBanner) { dtcClearedBanner = false; forceRedraw = true; }
+  int curHash = showCleared ? 9999 : (dtcCount + (dtcCount > 0 ? dtcCodes[0].length() * 100 : 0));
+  if (!forceRedraw && curHash == prevDtcHash) return;
+  prevDtcHash = curHash;
+  tft.fillRect(16, 76, 208, 114, COL_BG);
+  tft.setTextDatum(MC_DATUM); tft.setFreeFont(&FreeSansBold9pt7b);
+  if (showCleared) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("DTC CLEARED!", 120, 132); }
+  else if (dtcCount == 0) { tft.setTextColor(COL_GREEN_OK, COL_BG); tft.drawString("NO FAULT CODES", 120, 128); }
+  else { tft.setTextColor(COL_RED, COL_BG); for (int i = 0; i < dtcCount && i < 4; i++) tft.drawString(dtcCodes[i], 120, 96 + i * 24); }
+  tft.setTextDatum(TL_DATUM);
 }
+
 void updateOilServiceValues(bool forceRedraw) {
-char buf[24];
-bool showBanner = (oilResetBanner && (millis() - oilResetMs < 2500));
-if (!showBanner && oilResetBanner) { oilResetBanner = false; forceRedraw = true; }
-if (showBanner != prevOilBanner) { prevOilBanner = showBanner; forceRedraw = true; }
-if (showBanner) {
-tft.fillRect(16, 74, 208, 122, COL_BG);
-tft.setTextDatum(MC_DATUM); tft.setFreeFont(&FreeSansBold9pt7b);
-tft.setTextColor(COL_GREEN_OK, COL_BG);
-tft.drawString("OIL COUNTER RESET!", 120, 134);
-tft.setTextDatum(TL_DATUM);
-return;
+  char buf[24];
+  bool showBanner = (oilResetBanner && (millis() - oilResetMs < 2500));
+  if (!showBanner && oilResetBanner) { oilResetBanner = false; forceRedraw = true; }
+  if (showBanner != prevOilBanner) { prevOilBanner = showBanner; forceRedraw = true; }
+
+  if (showBanner) {
+    tft.fillRect(16, 74, 208, 122, COL_BG);
+    tft.setTextDatum(MC_DATUM); tft.setFreeFont(&FreeSansBold9pt7b);
+    tft.setTextColor(COL_GREEN_OK, COL_BG);
+    tft.drawString("OIL COUNTER RESET!", 120, 134);
+    tft.setTextDatum(TL_DATUM);
+    return;
+  }
+
+  long curOilKm = (long)(oilKm + 0.5f);
+  if (forceRedraw || curOilKm != prevOilKm) {
+    prevOilKm = curOilKm;
+    uint16_t kmCol = (oilKm >= OIL_LIMIT_KM) ? COL_RED : COL_AMBER;
+    sprintf(buf, "%ld km", curOilKm);
+    drawSmoothField(20, 84, 200, 36, buf, kmCol, MC_DATUM, 18);
+  }
+  int curOilHrsX10 = (int)(oilHours * 10.0f + 0.5f);
+  if (forceRedraw || curOilHrsX10 != prevOilHrsX10) {
+    prevOilHrsX10 = curOilHrsX10;
+    uint16_t hrsCol = (oilHours >= OIL_LIMIT_HOURS) ? COL_RED : COL_AMBER;
+    sprintf(buf, "%.1f h", oilHours);
+    drawSmoothField(20, 148, 200, 34, buf, hrsCol, MC_DATUM, 18);
+  }
 }
-long curOilKm = (long)(oilKm + 0.5f);
-if (forceRedraw || curOilKm != prevOilKm) {
-prevOilKm = curOilKm;
-uint16_t kmCol = (oilKm >= OIL_LIMIT_KM) ? COL_RED : COL_AMBER;
-sprintf(buf, "%ld km", curOilKm);
-drawSmoothField(20, 84, 200, 36, buf, kmCol, MC_DATUM, 18);
-}
-int curOilHrsX10 = (int)(oilHours * 10.0f + 0.5f);
-if (forceRedraw || curOilHrsX10 != prevOilHrsX10) {
-prevOilHrsX10 = curOilHrsX10;
-uint16_t hrsCol = (oilHours >= OIL_LIMIT_HOURS) ? COL_RED : COL_AMBER;
-sprintf(buf, "%.1f h", oilHours);
-drawSmoothField(20, 148, 200, 34, buf, hrsCol, MC_DATUM, 18);
-}
-}
+
 void setupCenterArea() {
   tft.fillRect(16, 52, 208, 166, COL_BG);
   if (wifiOtaActive) { drawWifiQrScreen(); return; }
@@ -824,7 +823,6 @@ void setupCenterArea() {
     tft.setTextDatum(MC_DATUM); tft.setFreeFont(&FreeSansBold9pt7b); tft.setTextColor(COL_AMBER, COL_BG);
     tft.drawString("km/h", 120, 196); tft.setTextDatum(TL_DATUM); prevSpeed = -999;
   } else if (centerPage == 1) {
-    // Нове компонування паливного екрана: зверху RANGE / FUEL, по центру INST, знизу AVG / USED
     tft.setTextFont(1); tft.setTextSize(1); tft.setTextColor(COL_AMBER, COL_BG);
     tft.setTextDatum(TL_DATUM); tft.drawString("RANGE", 16, 56);
     tft.setTextDatum(TR_DATUM); tft.drawString("FUEL L", 224, 56);
@@ -977,34 +975,37 @@ void loop() {
 
   unsigned long now = millis();
   if (!canSynced) {
-    if (now < doorWakeUntil || wifiOtaActiveif (millis() - lastDraw >= 200) { lastDraw = millis(); updateValues(false); }
-} else if (!isSleeping) { enterStandbySleep(); }
-delay(20); return;
+    if (now < doorWakeUntil || wifiOtaActive) {
+      if (millis() - lastDraw >= 200) { lastDraw = millis(); updateValues(false); }
+    } else if (!isSleeping) { enterStandbySleep(); }
+    delay(20); return;
+  }
+
+  if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
+  if (!ignitionOn && (doorMask != oldDoors)) { doorWakeUntil = now + 4000; if (isSleeping) wakeUpQuietly(); }
+  if (!ignitionOn && lightsOn && !prevLightsOn) { if (isSleeping) wakeUpQuietly(); }
+  prevIgnitionOn = ignitionOn;
+  if (ignitionOn || lightsOn || wifiOtaActive || (now < doorWakeUntil)) { if (isSleeping) wakeUpQuietly(); }
+  else { if (!isSleeping) enterStandbySleep(); }
+  if (isSleeping) { prevLightsOn = lightsOn; prevDimmerRaw = dimmerRaw; delay(20); return; }
+  if (lightsOn != prevLightsOn || (lightsOn && dimmerRaw != prevDimmerRaw)) { prevLightsOn = lightsOn; prevDimmerRaw = dimmerRaw; ledcWrite(0, getTargetBacklight()); }
+  if (millis() - lastTripCalc >= 1000) {
+    lastTripCalc = millis();
+    if (vehicleSpeed > 0) {
+      double distKm = vehicleSpeed / 3600.0;
+      tripOdo += (float)distKm;
+      exactTotalOdo += distKm;
+      oilKm += (float)distKm;
+      odoDirty = true;
+    }
+    if (ignitionOn && (engRpm > 400 || batteryVolt > 13.0f || vehicleSpeed > 0)) {
+      usedFuelLiters += (instConsLph / 3600.0);
+      oilHours += (1.0f / 3600.0f);
+      odoDirty = true;
+    }
+  }
+  if (odoDirty && ((vehicleSpeed == 0 && prevVehicleSpeed > 0) || (millis() - lastTripSave >= 10000))) saveOdoToMemory();
+  prevVehicleSpeed = vehicleSpeed;
+  if (millis() - lastDraw >= 200) { lastDraw = millis(); updateValues(false); }
 }
-if (ignitionOn && !prevIgnitionOn) { doorWakeUntil = 0; wakeUpWithSplash(); }
-if (!ignitionOn && (doorMask != oldDoors)) { doorWakeUntil = now + 4000; if (isSleeping) wakeUpQuietly(); }
-if (!ignitionOn && lightsOn && !prevLightsOn) { if (isSleeping) wakeUpQuietly(); }
-prevIgnitionOn = ignitionOn;
-if (ignitionOn || lightsOn || wifiOtaActive || (now < doorWakeUntil)) { if (isSleeping) wakeUpQuietly(); }
-else { if (!isSleeping) enterStandbySleep(); }
-if (isSleeping) { prevLightsOn = lightsOn; prevDimmerRaw = dimmerRaw; delay(20); return; }
-if (lightsOn != prevLightsOn || (lightsOn && dimmerRaw != prevDimmerRaw)) { prevLightsOn = lightsOn; prevDimmerRaw = dimmerRaw; ledcWrite(0, getTargetBacklight()); }
-if (millis() - lastTripCalc >= 1000) {
-lastTripCalc = millis();
-if (vehicleSpeed > 0) {
-double distKm = vehicleSpeed / 3600.0;
-tripOdo += (float)distKm;
-exactTotalOdo += distKm;
-oilKm += (float)distKm;
-odoDirty = true;
-}
-if (ignitionOn && (engRpm > 400 || batteryVolt > 13.0f || vehicleSpeed > 0)) {
-usedFuelLiters += (instConsLph / 3600.0);
-oilHours += (1.0f / 3600.0f);
-odoDirty = true;
-}
-}
-if (odoDirty && ((vehicleSpeed == 0 && prevVehicleSpeed > 0) || (millis() - lastTripSave >= 10000))) saveOdoToMemory();
-prevVehicleSpeed = vehicleSpeed;
-if (millis() - lastDraw >= 200) { lastDraw = millis(); updateValues(false); }
-}
+
